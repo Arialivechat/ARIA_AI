@@ -12,6 +12,29 @@ workflows:
       - name: Create Android project files
         script: flutter create --platforms=android --project-name aria_ai .
 
+      - name: Enable Android Internet Permission
+        script: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          manifest = Path("android/app/src/main/AndroidManifest.xml")
+          content = manifest.read_text()
+
+          permission = '<uses-permission android:name="android.permission.INTERNET"/>'
+
+          if "android.permission.INTERNET" not in content:
+              content = re.sub(
+                  r'(<manifest\b[^>]*>)',
+                  r'\1\n    ' + permission,
+                  content,
+                  count=1
+              )
+              manifest.write_text(content)
+
+          print("Internet permission enabled")
+          PY
+
       - name: Get Flutter packages
         script: flutter pub get
 
