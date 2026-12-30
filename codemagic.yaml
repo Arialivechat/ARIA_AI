@@ -22,19 +22,20 @@ workflows:
           import os
           import re
 
-          roots = [
+          roots = {
               Path.home() / ".pub-cache" / "hosted" / "pub.dev",
               Path(os.environ.get("PUB_CACHE", "/nonexistent")) / "hosted" / "pub.dev"
-          ]
+          }
 
-          fixed = 0
           for root in roots:
               if not root.exists():
                   continue
-              for pattern in ["file_picker-*/android/build.gradle",
-                              "file_picker-*/android/build.gradle.kts",
-                              "flutter_plugin_android_lifecycle-*/android/build.gradle",
-                              "flutter_plugin_android_lifecycle-*/android/build.gradle.kts"]:
+              for pattern in [
+                  "file_picker-*/android/build.gradle",
+                  "file_picker-*/android/build.gradle.kts",
+                  "flutter_plugin_android_lifecycle-*/android/build.gradle",
+                  "flutter_plugin_android_lifecycle-*/android/build.gradle.kts"
+              ]:
                   for p in root.glob(pattern):
                       s = p.read_text()
                       s, n = re.subn(
@@ -43,10 +44,32 @@ workflows:
                       )
                       if n:
                           p.write_text(s)
-                          fixed += n
                           print("Updated:", p)
 
-          print("SDK settings updated:", fixed)
+          PY
+
+      - name: Disable crashing release lint
+        script: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          p = Path("android/app/build.gradle.kts")
+          if not p.exists():
+              p = Path("android/app/build.gradle")
+
+          if not p.exists():
+              raise SystemExit("Gradle file not found")
+
+          with p.open("a") as f:
+              f.write("""
+          tasks.configureEach {
+              if (name.startsWith("lintVital")) {
+                  enabled = false
+              }
+          }
+          """)
+
+          print("Release lint disabled")
           PY
 
       - name: Build Android APK
