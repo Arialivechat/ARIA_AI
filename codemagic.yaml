@@ -15,7 +15,7 @@ workflows:
       - name: Get Flutter packages
         script: flutter pub get
 
-      - name: Fix Android SDK versions
+      - name: Fix Android SDK and image picker lint
         script: |
           python3 - <<'PY'
           from pathlib import Path
@@ -30,6 +30,7 @@ workflows:
           for root in roots:
               if not root.exists():
                   continue
+
               for pattern in [
                   "file_picker-*/android/build.gradle",
                   "file_picker-*/android/build.gradle.kts",
@@ -44,32 +45,34 @@ workflows:
                       )
                       if n:
                           p.write_text(s)
-                          print("Updated:", p)
+                          print("SDK 36:", p)
 
-          PY
-
-      - name: Disable crashing release lint
-        script: |
-          python3 - <<'PY'
-          from pathlib import Path
-
-          p = Path("android/app/build.gradle.kts")
-          if not p.exists():
-              p = Path("android/app/build.gradle")
-
-          if not p.exists():
-              raise SystemExit("Gradle file not found")
-
-          with p.open("a") as f:
-              f.write("""
+              for pattern in [
+                  "image_picker_android-*/android/build.gradle",
+                  "image_picker_android-*/android/build.gradle.kts"
+              ]:
+                  for p in root.glob(pattern):
+                      s = p.read_text()
+                      if p.suffix == ".kts":
+                          addition = """
           tasks.configureEach {
               if (name.startsWith("lintVital")) {
                   enabled = false
               }
           }
-          """)
+          """
+                      else:
+                          addition = """
+          tasks.configureEach { task ->
+              if (task.name.startsWith("lintVital")) {
+                  task.enabled = false
+              }
+          }
+          """
+                      if "task.name.startsWith(\"lintVital\")" not in s and "if (name.startsWith(\"lintVital\"))" not in s:
+                          p.write_text(s + "\n" + addition)
+                      print("Lint configuration:", p)
 
-          print("Release lint disabled")
           PY
 
       - name: Build Android APK
