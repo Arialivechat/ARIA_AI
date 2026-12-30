@@ -12,6 +12,39 @@ workflows:
       - name: Create Android project files
         script: flutter create --platforms=android --project-name aria_ai .
 
+      - name: Set Android compile SDK to 36
+        script: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          p = Path("android/app/build.gradle.kts")
+          if p.exists():
+              s = p.read_text()
+              s, n = re.subn(
+                  r'(?m)^(\s*compileSdk\s*=\s*).*',
+                  r'\g<1>36',
+                  s
+              )
+              if n == 0:
+                  raise SystemExit("compileSdk setting not found")
+              p.write_text(s)
+          else:
+              p = Path("android/app/build.gradle")
+              if not p.exists():
+                  raise SystemExit("Android app Gradle file not found")
+              s = p.read_text()
+              s, n = re.subn(
+                  r'(?m)^(\s*compileSdk(?:Version)?\s+).*',
+                  r'\g<1>36',
+                  s
+              )
+              if n == 0:
+                  raise SystemExit("compileSdk setting not found")
+              p.write_text(s)
+          print("Android compileSdk set to 36")
+          PY
+
       - name: Get Flutter packages
         script: flutter pub get
 
