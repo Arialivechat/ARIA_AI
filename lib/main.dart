@@ -6,6 +6,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:speech_to_text/speech_to_text.dart' as stt;
+import 'package:url_launcher/url_launcher.dart';
 
 const String workerUrl =
     'https://aria-ai-engine.arialivechat.workers.dev';
@@ -226,6 +227,39 @@ class _AriaHomeState extends State<AriaHome> {
   void initState() {
     super.initState();
     loadLocalData();
+  }
+
+  // ------------------------------------------------
+  // ARIA CHAT WEBSITE
+  // ------------------------------------------------
+
+  Future<void> openAriaChat() async {
+    Navigator.pop(context);
+
+    final uri = Uri.parse('https://arialivechat.github.io/');
+
+    try {
+      final opened = await launchUrl(
+        uri,
+        mode: LaunchMode.externalApplication,
+      );
+
+      if (!opened && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('باز کردن سایت ARIA Chat ممکن نشد.'),
+          ),
+        );
+      }
+    } catch (_) {
+      if (!mounted) return;
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('خطا در باز کردن سایت ARIA Chat'),
+        ),
+      );
+    }
   }
 
   // ------------------------------------------------
@@ -1319,6 +1353,22 @@ class _AriaHomeState extends State<AriaHome> {
                   showAccount();
                 },
               ),
+
+              // ------------------------------------------------
+              // ARIA CHAT WEBSITE MENU
+              // ------------------------------------------------
+
+              ListTile(
+                leading: const Icon(Icons.chat_bubble_outline),
+                title: const Text('ARIA Chat'),
+                subtitle: const Text('ورود به پیام‌رسان ARIA Chat'),
+                trailing: const Icon(
+                  Icons.open_in_new,
+                  size: 18,
+                ),
+                onTap: openAriaChat,
+              ),
+
               const Divider(),
               const Spacer(),
               const Padding(
