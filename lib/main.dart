@@ -1,122 +1,315 @@
 
-import 'package:flutter/material.dart';
-import 'package:http/http.dart' as http;
 import 'dart:convert';
-
-void main() {
-  runApp(const AriaAIApp());
-}
+import 'package:flutter/material.dart';
+import 'package:flutter_markdown/flutter_markdown.dart';
+import 'package:http/http.dart' as http;
+import 'package:shared_preferences/shared_preferences.dart';
 
 const String workerUrl =
     'https://aria-ai-engine.arialivechat.workers.dev';
 
-class AriaAIApp extends StatelessWidget {
-  const AriaAIApp({super.key});
+void main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  runApp(const AriaAI());
+}
+
+class ChatMessage {
+  final String text;
+  final bool isUser;
+  final DateTime time;
+
+  ChatMessage({
+    required this.text,
+    required this.isUser,
+    DateTime? time,
+  }) : time = time ?? DateTime.now();
+
+  Map<String, dynamic> toJson() => {
+    'text': text,
+    'isUser': isUser,
+    'time': time.toIso8601String(),
+  };
+
+  factory ChatMessage.fromJson(Map<String, dynamic> json) {
+    return ChatMessage(
+      text: json['text'] ?? '',
+      isUser: json['isUser'] == true,
+      time: DateTime.tryParse(json['time'] ?? '') ??
+          DateTime.now(),
+    );
+  }
+}
+
+class ChatConversation {
+  String id;
+  String title;
+  List<ChatMessage> messages;
+  bool pinned;
+
+  ChatConversation({
+    required this.id,
+    required this.title,
+    required this.messages,
+    this.pinned = false,
+  });
+
+  Map<String, dynamic> toJson() => {
+    'id': id,
+    'title': title,
+    'messages': messages.map((m) => m.toJson()).toList(),
+    'pinned': pinned,
+  };
+
+  factory ChatConversation.fromJson(Map<String, dynamic> json) {
+    return ChatConversation(
+      id: json['id'],
+      title: json['title'] ?? 'گفتگوی جدید',
+      messages: (json['messages'] as List? ?? [])
+          .map((m) => ChatMessage.fromJson(m))
+          .toList(),
+      pinned: json['pinned'] == true,
+    );
+  }
+}
+
+class AriaAI extends StatefulWidget {
+  const AriaAI({super.key});
+
+  @override
+  State<AriaAI> createState() => _AriaAIState();
+}
+
+class _AriaAIState extends State<AriaAI> {
+  ThemeMode themeMode = ThemeMode.dark;
+  Color accent = const Color(0xFF2878E7);
+
+  @override
+  void initState() {
+    super.initState();
+    loadAppearance();
+  }
+
+  Future<void> loadAppearance() async {
+    final prefs = await SharedPreferences.getInstance();
+    final mode = prefs.getString('themeMode') ?? 'dark';
+    final color = prefs.getInt('accentColor') ?? 0xFF2878E7;
+
+    if (!mounted) return;
+    setState(() {
+      themeMode = mode == 'light'
+          ? ThemeMode.light
+          : mode == 'system'
+              ? ThemeMode.system
+              : ThemeMode.dark;
+      accent = Color(color);
+    });
+  }
+
+  Future<void> saveAppearance() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('themeMode', themeMode.name);
+    await prefs.setInt('accentColor', accent.toARGB32());
+  }
+
+  void changeTheme(ThemeMode mode) {
+    setState(() => themeMode = mode);
+    saveAppearance();
+  }
+
+  void changeColor(Color color) {
+    setState(() => accent = color);
+    saveAppearance();
+  }
 
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
       debugShowCheckedModeBanner: false,
       title: 'ARIA AI',
+      themeMode: themeMode,
       theme: ThemeData(
-        brightness: Brightness.dark,
-        scaffoldBackgroundColor: const Color(0xFF101114),
+        brightness: Brightness.light,
         colorScheme: ColorScheme.fromSeed(
-          seedColor: const Color(0xFF9B7BFF),
+          seedColor: accent,
+          brightness: Brightness.light,
+        ),
+        useMaterial3: true,
+      ),
+      darkTheme: ThemeData(
+        brightness: Brightness.dark,
+        colorScheme: ColorScheme.fromSeed(
+          seedColor: accent,
           brightness: Brightness.dark,
         ),
         useMaterial3: true,
       ),
-      home: const ChatPage(),
+      home: AriaHome(
+        accent: accent,
+        onColorChanged: changeColor,
+        onThemeChanged: changeTheme,
+      ),
     );
   }
 }
 
-class ChatMessage {
-  final String text;
-  final bool isUser;
+class AriaHome extends StatefulWidget {
+  final Color accent;
+  final ValueChanged<Color> onColorChanged;
+  final ValueChanged<ThemeMode> onThemeChanged;
 
-  ChatMessage(this.text, this.isUser);
-}
-
-class ChatPage extends StatefulWidget {
-  const ChatPage({super.key});
+  const AriaHome({
+    super.key,
+    required this.accent,
+    required this.onColorChanged,
+    required this.onThemeChanged,
+  });
 
   @override
-  State<ChatPage> createState() => _ChatPageState();
+  State<AriaHome> createState() => _AriaHomeState();
 }
 
-class _ChatPageState extends State<ChatPage> {
+class _AriaHomeState extends State<AriaHome> {
   final TextEditingController controller = TextEditingController();
   final ScrollController scrollController = ScrollController();
 
-  final List<ChatMessage> messages = [];
+  List<ChatConversation> conversations = [];
+  ChatConversation? current;
   bool loading = false;
-  String error = '';
+  bool eduMode = false;
+  bool loggedIn = false;
+  String username = '';
+  String token = '';
+
+  @override
+  void initState() {
+    super.initState();
+    loadLocalData();
+  }
+
+  Future<void> loadLocalData() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString('aria_conversations');
+
+    if (raw != null) {
+      try {
+        final list = jsonDecode(raw) as List;
+        conversations = list
+            .map((e) => ChatConversation.fromJson(e))
+            .toList();
+      } catch (_) {}
+    }
+
+    username = prefs.getString('aria_username') ?? '';
+    token = prefs.getString('aria_token') ?? '';
+    loggedIn = token.isNotEmpty;
+
+    if (conversations.isNotEmpty) {
+      current = conversations.first;
+    } else {
+      newConversation();
+    }
+
+    if (mounted) setState(() {});
+  }
+
+  Future<void> saveLocalData() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(
+      'aria_conversations',
+      jsonEncode(conversations.map((e) => e.toJson()).toList()),
+    );
+  }
+
+  void newConversation() {
+    final conversation = ChatConversation(
+      id: DateTime.now().microsecondsSinceEpoch.toString(),
+      title: 'گفتگوی جدید',
+      messages: [],
+    );
+
+    setState(() {
+      conversations.insert(0, conversation);
+      current = conversation;
+    });
+    saveLocalData();
+  }
 
   Future<void> sendMessage() async {
     final question = controller.text.trim();
+    if (question.isEmpty || loading || current == null) return;
 
-    if (question.isEmpty || loading) return;
+    controller.clear();
 
     setState(() {
-      messages.add(ChatMessage(question, true));
+      current!.messages.add(
+        ChatMessage(text: question, isUser: true),
+      );
+
+      if (current!.title == 'گفتگوی جدید') {
+        current!.title = question.length > 35
+            ? '${question.substring(0, 35)}...'
+            : question;
+      }
+
       loading = true;
-      error = '';
-      controller.clear();
     });
 
+    await saveLocalData();
     scrollToBottom();
 
     try {
-      final response = await http
-          .post(
-            Uri.parse('$workerUrl/chat'),
-            headers: {'Content-Type': 'application/json'},
-            body: jsonEncode({
-              'message': question,
-              'messages': messages
-                  .map((m) => {
-                        'role': m.isUser ? 'user' : 'assistant',
-                        'content': m.text,
-                      })
-                  .toList(),
-            }),
-          )
-          .timeout(const Duration(seconds: 90));
+      final messages = current!.messages
+          .map((m) => {
+                'role': m.isUser ? 'user' : 'assistant',
+                'content': m.text,
+              })
+          .toList();
 
-      if (response.statusCode < 200 ||
-          response.statusCode >= 300) {
-        throw Exception('خطای سرور: ${response.statusCode}');
-      }
+      final response = await http.post(
+        Uri.parse('$workerUrl/${eduMode ? 'edu' : 'chat'}'),
+        headers: {'Content-Type': 'application/json'},
+        body: jsonEncode({
+          'message': question,
+          'messages': messages,
+          'mode': eduMode ? 'edu' : 'chat',
+          // These IDs are for the current legacy Worker memory.
+          // They are not secure account authentication.
+        }),
+      ).timeout(const Duration(seconds: 90));
 
       final data = jsonDecode(response.body);
 
-      final answer = data['reply'] ??
-          data['response'] ??
-          data['content'] ??
-          data['message'];
-
-      if (answer == null || answer.toString().isEmpty) {
-        throw Exception('پاسخ معتبری از سرور دریافت نشد.');
+      if (response.statusCode != 200 ||
+          data['success'] == false) {
+        throw Exception(data['error'] ?? 'خطا در دریافت پاسخ');
       }
 
-      if (!mounted) return;
+      final answer = data['response'] ??
+          data['reply'] ??
+          data['content'] ??
+          '';
+
+      if (answer.toString().trim().isEmpty) {
+        throw Exception('پاسخ خالی از سرور دریافت شد');
+      }
 
       setState(() {
-        messages.add(ChatMessage(answer.toString(), false));
+        current!.messages.add(
+          ChatMessage(text: answer.toString()),
+        );
       });
     } catch (e) {
-      if (!mounted) return;
-
       setState(() {
-        error = 'ارتباط با ARIA AI برقرار نشد.\n$e';
+        current!.messages.add(
+          ChatMessage(
+            text: 'ارتباط با ARIA AI ناموفق بود.\nلطفاً دوباره تلاش کن.',
+          ),
+        );
       });
     } finally {
-      if (mounted) {
-        setState(() => loading = false);
-        scrollToBottom();
-      }
+      setState(() => loading = false);
+      await saveLocalData();
+      scrollToBottom();
     }
   }
 
@@ -125,124 +318,516 @@ class _ChatPageState extends State<ChatPage> {
       if (scrollController.hasClients) {
         scrollController.animateTo(
           scrollController.position.maxScrollExtent,
-          duration: const Duration(milliseconds: 300),
+          duration: const Duration(milliseconds: 250),
           curve: Curves.easeOut,
         );
       }
     });
   }
 
-  void newChat() {
-    setState(() {
-      messages.clear();
-      error = '';
-      loading = false;
-    });
+  void openConversation(ChatConversation conversation) {
+    setState(() => current = conversation);
+    Navigator.pop(context);
   }
 
-  @override
-  void dispose() {
-    controller.dispose();
-    scrollController.dispose();
-    super.dispose();
+  Future<void> deleteConversation(ChatConversation conversation) async {
+    setState(() {
+      conversations.remove(conversation);
+      if (current == conversation) {
+        current = conversations.isNotEmpty
+            ? conversations.first
+            : null;
+      }
+    });
+
+    if (current == null) newConversation();
+    await saveLocalData();
+  }
+
+  Future<void> renameConversation(ChatConversation conversation) async {
+    final textController =
+        TextEditingController(text: conversation.title);
+
+    final result = await showDialog<String>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('تغییر نام گفتگو'),
+        content: TextField(
+          controller: textController,
+          autofocus: true,
+          decoration: const InputDecoration(
+            hintText: 'نام گفتگو',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('لغو'),
+          ),
+          FilledButton(
+            onPressed: () =>
+                Navigator.pop(context, textController.text.trim()),
+            child: const Text('ذخیره'),
+          ),
+        ],
+      ),
+    );
+
+    if (result != null && result.isNotEmpty) {
+      setState(() => conversation.title = result);
+      await saveLocalData();
+    }
+  }
+
+  void showAppearance() {
+    showModalBottomSheet(
+      context: context,
+      showDragHandle: true,
+      builder: (context) => StatefulBuilder(
+        builder: (context, updateSheet) {
+          return Padding(
+            padding: const EdgeInsets.all(20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'ظاهر برنامه',
+                  style: TextStyle(
+                    fontSize: 20,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+                const SizedBox(height: 18),
+                const Text('رنگ برنامه'),
+                const SizedBox(height: 12),
+                Wrap(
+                  spacing: 16,
+                  children: [
+                    colorOption(
+                      const Color(0xFF2878E7),
+                      'آبی',
+                      updateSheet,
+                    ),
+                    colorOption(
+                      const Color(0xFFE85D9E),
+                      'صورتی',
+                      updateSheet,
+                    ),
+                    colorOption(
+                      const Color(0xFFE5B52B),
+                      'زرد',
+                      updateSheet,
+                    ),
+                    colorOption(
+                      const Color(0xFF269B65),
+                      'سبز',
+                      updateSheet,
+                    ),
+                  ],
+                ),
+                const Divider(height: 32),
+                const Text('حالت نمایش'),
+                const SizedBox(height: 12),
+                Wrap(
+                  spacing: 8,
+                  children: [
+                    ChoiceChip(
+                      label: const Text('☀️ روز'),
+                      selected: Theme.of(context).brightness ==
+                          Brightness.light,
+                      onSelected: (_) {
+                        widget.onThemeChanged(ThemeMode.light);
+                        updateSheet(() {});
+                      },
+                    ),
+                    ChoiceChip(
+                      label: const Text('🌙 شب'),
+                      selected: Theme.of(context).brightness ==
+                          Brightness.dark,
+                      onSelected: (_) {
+                        widget.onThemeChanged(ThemeMode.dark);
+                        updateSheet(() {});
+                      },
+                    ),
+                    ChoiceChip(
+                      label: const Text('خودکار'),
+                      selected: false,
+                      onSelected: (_) {
+                        widget.onThemeChanged(ThemeMode.system);
+                        updateSheet(() {});
+                      },
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 20),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  Widget colorOption(
+    Color color,
+    String name,
+    StateSetter updateSheet,
+  ) {
+    return InkWell(
+      onTap: () {
+        widget.onColorChanged(color);
+        updateSheet(() {});
+      },
+      child: Column(
+        children: [
+          CircleAvatar(
+            radius: 22,
+            backgroundColor: color,
+            child: widget.accent.toARGB32() == color.toARGB32()
+                ? const Icon(Icons.check, color: Colors.white)
+                : null,
+          ),
+          const SizedBox(height: 5),
+          Text(name),
+        ],
+      ),
+    );
+  }
+
+  void showAccount() {
+    final userController = TextEditingController();
+    final passController = TextEditingController();
+    bool register = false;
+    bool busy = false;
+
+    showDialog(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, update) => AlertDialog(
+          title: Text(loggedIn ? 'حساب کاربری' : 'حساب ARIA AI'),
+          content: loggedIn
+              ? Text('نام کاربری: $username')
+              : Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    TextField(
+                      controller: userController,
+                      decoration: const InputDecoration(
+                        labelText: 'نام کاربری',
+                      ),
+                    ),
+                    TextField(
+                      controller: passController,
+                      obscureText: true,
+                      decoration: const InputDecoration(
+                        labelText: 'رمز عبور',
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    TextButton(
+                      onPressed: () =>
+                          update(() => register = !register),
+                      child: Text(
+                        register
+                            ? 'قبلاً حساب دارم؛ ورود'
+                            : 'ساخت حساب جدید',
+                      ),
+                    ),
+                    const Text(
+                      'اتصال ثبت‌نام و ورود پس از افزودن '
+                      'مسیرهای احراز هویت به Worker فعال می‌شود.',
+                      style: TextStyle(fontSize: 11),
+                    ),
+                  ],
+                ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: const Text('بستن'),
+            ),
+            if (loggedIn)
+              FilledButton(
+                onPressed: () async {
+                  final prefs = await SharedPreferences.getInstance();
+                  await prefs.remove('aria_token');
+                  await prefs.remove('aria_username');
+                  setState(() {
+                    loggedIn = false;
+                    username = '';
+                    token = '';
+                  });
+                  if (dialogContext.mounted) {
+                    Navigator.pop(dialogContext);
+                  }
+                },
+                child: const Text('خروج'),
+              )
+            else
+              FilledButton(
+                onPressed: busy
+                    ? null
+                    : () async {
+                        final u = userController.text.trim();
+                        final p = passController.text;
+
+                        if (u.isEmpty || p.isEmpty) return;
+
+                        update(() => busy = true);
+
+                        try {
+                          final response = await http.post(
+                            Uri.parse(
+                              '$workerUrl/auth/${register ? 'register' : 'login'}',
+                            ),
+                            headers: {
+                              'Content-Type': 'application/json',
+                            },
+                            body: jsonEncode({
+                              'username': u,
+                              'password': p,
+                            }),
+                          );
+
+                          final data = jsonDecode(response.body);
+
+                          if (response.statusCode != 200 ||
+                              data['success'] != true) {
+                            throw Exception(
+                              data['error'] ??
+                                  'ورود یا ثبت‌نام ناموفق بود',
+                            );
+                          }
+
+                          final newToken = data['token']?.toString() ?? '';
+                          if (newToken.isEmpty) {
+                            throw Exception('توکن ورود دریافت نشد');
+                          }
+
+                          final prefs =
+                              await SharedPreferences.getInstance();
+                          await prefs.setString('aria_token', newToken);
+                          await prefs.setString('aria_username', u);
+
+                          setState(() {
+                            token = newToken;
+                            username = u;
+                            loggedIn = true;
+                          });
+
+                          if (dialogContext.mounted) {
+                            Navigator.pop(dialogContext);
+                          }
+                        } catch (e) {
+                          if (dialogContext.mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: Text(
+                                  'حساب کاربری هنوز به سرور متصل نیست: $e',
+                                ),
+                              ),
+                            );
+                          }
+                        } finally {
+                          update(() => busy = false);
+                        }
+                      },
+                child: Text(
+                  busy
+                      ? 'لطفاً صبر کن...'
+                      : register
+                          ? 'ثبت‌نام'
+                          : 'ورود',
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void openDrawer() {
+    Scaffold.of(context).openDrawer();
   }
 
   @override
   Widget build(BuildContext context) {
+    final messages = current?.messages ?? [];
+
     return Scaffold(
       drawer: Drawer(
-        backgroundColor: const Color(0xFF191A20),
         child: SafeArea(
           child: Column(
             children: [
-              const Padding(
-                padding: EdgeInsets.all(24),
-                child: Row(
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(22),
+                color: widget.accent,
+                child: const Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Icon(Icons.auto_awesome,
-                        color: Color(0xFFB69AFF), size: 30),
-                    SizedBox(width: 12),
-                    Text('ARIA AI',
-                        style: TextStyle(
-                            fontSize: 23,
-                            fontWeight: FontWeight.bold)),
+                    Icon(
+                      Icons.auto_awesome,
+                      color: Colors.white,
+                      size: 42,
+                    ),
+                    SizedBox(height: 10),
+                    Text(
+                      'ARIA AI',
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontSize: 23,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    Text(
+                      'دستیار هوشمند شما',
+                      style: TextStyle(color: Colors.white),
+                    ),
                   ],
                 ),
               ),
               ListTile(
                 leading: const Icon(Icons.add_comment_outlined),
-                title: const Text('گفت‌وگوی جدید'),
+                title: const Text('گفتگوی جدید'),
                 onTap: () {
-                  newChat();
                   Navigator.pop(context);
+                  newConversation();
+                },
+              ),
+              ListTile(
+                leading: const Icon(Icons.history),
+                title: const Text('تاریخچه گفتگوها'),
+                onTap: () {
+                  Navigator.pop(context);
+                  showHistory();
+                },
+              ),
+              ListTile(
+                leading: const Icon(Icons.school_outlined),
+                title: const Text('آموزش و یادگیری'),
+                trailing: Switch(
+                  value: eduMode,
+                  onChanged: (v) {
+                    setState(() => eduMode = v);
+                    Navigator.pop(context);
+                  },
+                ),
+              ),
+              ListTile(
+                leading: const Icon(Icons.palette_outlined),
+                title: const Text('رنگ و ظاهر برنامه'),
+                onTap: () {
+                  Navigator.pop(context);
+                  showAppearance();
+                },
+              ),
+              ListTile(
+                leading: const Icon(Icons.account_circle_outlined),
+                title: const Text('حساب کاربری'),
+                onTap: () {
+                  Navigator.pop(context);
+                  showAccount();
                 },
               ),
               const Divider(),
-              const ListTile(
-                leading: Icon(Icons.history),
-                title: Text('تاریخچه گفتگوها'),
-              ),
               const Spacer(),
               const Padding(
-                padding: EdgeInsets.all(18),
-                child: Text('ARIA AI • نسخه 1.0.0',
-                    style: TextStyle(color: Colors.white54)),
+                padding: EdgeInsets.all(12),
+                child: Text(
+                  'ARIA AI • Official ARIA Chat',
+                  style: TextStyle(fontSize: 12),
+                ),
               ),
             ],
           ),
         ),
       ),
       appBar: AppBar(
-        backgroundColor: const Color(0xFF101114),
+        leading: Builder(
+          builder: (context) => IconButton(
+            icon: const Icon(Icons.menu),
+            onPressed: () => Scaffold.of(context).openDrawer(),
+          ),
+        ),
         title: const Text(
           'ARIA AI',
           style: TextStyle(fontWeight: FontWeight.bold),
         ),
         actions: [
           IconButton(
-            tooltip: 'گفت‌وگوی جدید',
-            onPressed: newChat,
-            icon: const Icon(Icons.add_comment_outlined),
+            tooltip: 'گفتگوی جدید',
+            icon: const Icon(Icons.add),
+            onPressed: newConversation,
+          ),
+          IconButton(
+            tooltip: 'ظاهر برنامه',
+            icon: const Icon(Icons.palette_outlined),
+            onPressed: showAppearance,
           ),
         ],
       ),
       body: Column(
         children: [
+          if (eduMode)
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(8),
+              color: widget.accent.withAlpha(35),
+              child: const Text(
+                'حالت آموزش و یادگیری فعال است',
+                textAlign: TextAlign.center,
+              ),
+            ),
           Expanded(
             child: messages.isEmpty
                 ? Center(
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        const Icon(
+                        Icon(
                           Icons.auto_awesome,
-                          size: 65,
-                          color: Color(0xFFB69AFF),
+                          size: 60,
+                          color: widget.accent,
                         ),
-                        const SizedBox(height: 20),
+                        const SizedBox(height: 15),
                         const Text(
-                          'سلام! من ARIA AI هستم',
+                          'سلام! من ARIA AI هستم.',
                           style: TextStyle(
-                            fontSize: 23,
+                            fontSize: 20,
                             fontWeight: FontWeight.bold,
                           ),
                         ),
-                        const SizedBox(height: 10),
-                        Text(
-                          'امروز چطور می‌توانم کمکت کنم؟',
-                          style: TextStyle(
-                              color: Colors.grey.shade400),
-                        ),
+                        const SizedBox(height: 8),
+                        const Text('چطور می‌توانم کمکت کنم؟'),
                       ],
                     ),
                   )
                 : ListView.builder(
                     controller: scrollController,
-                    padding: const EdgeInsets.all(16),
-                    itemCount: messages.length,
+                    padding: const EdgeInsets.all(12),
+                    itemCount: messages.length + (loading ? 1 : 0),
                     itemBuilder: (context, index) {
-                      final message = messages[index];
+                      if (index == messages.length) {
+                        return const Padding(
+                          padding: EdgeInsets.all(16),
+                          child: Row(
+                            children: [
+                              SizedBox(
+                                width: 17,
+                                height: 17,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                ),
+                              ),
+                              SizedBox(width: 10),
+                              Text('ARIA AI در حال پاسخ‌گویی است...'),
+                            ],
+                          ),
+                        );
+                      }
 
+                      final message = messages[index];
                       return Align(
                         alignment: message.isUser
                             ? Alignment.centerRight
@@ -250,53 +835,38 @@ class _ChatPageState extends State<ChatPage> {
                         child: Container(
                           constraints: BoxConstraints(
                             maxWidth:
-                                MediaQuery.of(context).size.width * .85,
+                                MediaQuery.of(context).size.width * 0.88,
                           ),
-                          margin: const EdgeInsets.only(bottom: 14),
-                          padding: const EdgeInsets.all(14),
+                          margin: const EdgeInsets.symmetric(vertical: 6),
+                          padding: const EdgeInsets.all(13),
                           decoration: BoxDecoration(
                             color: message.isUser
-                                ? const Color(0xFF373044)
-                                : const Color(0xFF202127),
-                            borderRadius: BorderRadius.circular(18),
+                                ? widget.accent
+                                : Theme.of(context)
+                                    .colorScheme
+                                    .surfaceContainerHighest,
+                            borderRadius: BorderRadius.circular(16),
                           ),
-                          child: SelectableText(
-                            message.text,
-                            textDirection: TextDirection.rtl,
-                            style: const TextStyle(
-                              fontSize: 15,
-                              height: 1.7,
-                            ),
-                          ),
+                          child: message.isUser
+                              ? SelectableText(
+                                  message.text,
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                  ),
+                                )
+                              : MarkdownBody(
+                                  data: message.text,
+                                  selectable: true,
+                                ),
                         ),
                       );
                     },
                   ),
           ),
-          if (loading)
-            const Padding(
-              padding: EdgeInsets.all(12),
-              child: Row(
-                children: [
-                  SizedBox(
-                    width: 18,
-                    height: 18,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  ),
-                  SizedBox(width: 12),
-                  Text('ARIA در حال پاسخ دادن است...'),
-                ],
-              ),
-            ),
-          if (error.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 14),
-              child: Text(error,
-                  style: const TextStyle(color: Colors.redAccent)),
-            ),
           SafeArea(
-            child: Container(
-              padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
+            top: false,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(10, 6, 10, 10),
               child: Row(
                 children: [
                   Expanded(
@@ -304,20 +874,17 @@ class _ChatPageState extends State<ChatPage> {
                       controller: controller,
                       minLines: 1,
                       maxLines: 5,
-                      textDirection: TextDirection.rtl,
-                      onSubmitted: (_) => sendMessage(),
+                      textInputAction: TextInputAction.newline,
                       decoration: InputDecoration(
                         hintText: 'پیامت را بنویس...',
                         filled: true,
-                        fillColor: const Color(0xFF202127),
                         border: OutlineInputBorder(
                           borderRadius: BorderRadius.circular(25),
                           borderSide: BorderSide.none,
                         ),
-                        contentPadding:
-                            const EdgeInsets.symmetric(
+                        contentPadding: const EdgeInsets.symmetric(
                           horizontal: 18,
-                          vertical: 13,
+                          vertical: 12,
                         ),
                       ),
                     ),
@@ -325,17 +892,90 @@ class _ChatPageState extends State<ChatPage> {
                   const SizedBox(width: 8),
                   IconButton.filled(
                     onPressed: loading ? null : sendMessage,
-                    icon: const Icon(Icons.arrow_upward),
-                    style: IconButton.styleFrom(
-                      backgroundColor: const Color(0xFF9875E8),
-                      foregroundColor: Colors.white,
-                    ),
+                    icon: const Icon(Icons.send_rounded),
                   ),
                 ],
               ),
             ),
           ),
         ],
+      ),
+    );
+  }
+
+  void showHistory() {
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (context) => SizedBox(
+        height: MediaQuery.of(context).size.height * 0.7,
+        child: Column(
+          children: [
+            const Padding(
+              padding: EdgeInsets.all(16),
+              child: Text(
+                'تاریخچه گفتگوها',
+                style: TextStyle(
+                  fontSize: 20,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+            ),
+            Expanded(
+              child: ListView.builder(
+                itemCount: conversations.length,
+                itemBuilder: (context, index) {
+                  final item = conversations[index];
+                  return ListTile(
+                    leading: Icon(
+                      item.pinned
+                          ? Icons.push_pin
+                          : Icons.chat_bubble_outline,
+                    ),
+                    title: Text(
+                      item.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    subtitle: Text('${item.messages.length} پیام'),
+                    onTap: () {
+                      openConversation(item);
+                    },
+                    trailing: PopupMenuButton<String>(
+                      onSelected: (value) {
+                        if (value == 'rename') {
+                          renameConversation(item);
+                        } else if (value == 'delete') {
+                          deleteConversation(item);
+                        } else if (value == 'pin') {
+                          setState(() => item.pinned = !item.pinned);
+                          saveLocalData();
+                        }
+                      },
+                      itemBuilder: (context) => [
+                        const PopupMenuItem(
+                          value: 'rename',
+                          child: Text('تغییر نام'),
+                        ),
+                        PopupMenuItem(
+                          value: 'pin',
+                          child: Text(
+                            item.pinned ? 'برداشتن سنجاق' : 'سنجاق گفتگو',
+                          ),
+                        ),
+                        const PopupMenuItem(
+                          value: 'delete',
+                          child: Text('حذف گفتگو'),
+                        ),
+                      ],
+                    ),
+                  );
+                },
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
