@@ -55,7 +55,10 @@ workflows:
           '''
               has_release_signing = (
                   'create("release")' in content
-                  or re.search(r'signingConfigs\s*\{[\s\S]*?release\s*\{', content)
+                  or re.search(
+                      r'signingConfigs\s*\{[\s\S]*?release\s*\{',
+                      content
+                  )
               )
 
           else:
@@ -70,7 +73,10 @@ workflows:
           }
           '''
               has_release_signing = bool(
-                  re.search(r'signingConfigs\s*\{[\s\S]*?release\s*\{', content)
+                  re.search(
+                      r'signingConfigs\s*\{[\s\S]*?release\s*\{',
+                      content
+                  )
               )
 
           if not has_release_signing:
@@ -81,7 +87,9 @@ workflows:
                   count=1
               )
               if count != 1:
-                  raise SystemExit("Could not insert release signing configuration")
+                  raise SystemExit(
+                      "Could not insert release signing configuration"
+                  )
 
           if is_kts:
               pattern = (
@@ -89,7 +97,9 @@ workflows:
                   r'(?:getByName\("release"\)|release)\s*\{)'
                   r'(.*?)(\n[ \t]*\})'
               )
-              assignment = 'signingConfig = signingConfigs.getByName("release")'
+              assignment = (
+                  'signingConfig = signingConfigs.getByName("release")'
+              )
           else:
               pattern = (
                   r'(?s)(buildTypes\s*\{.*?release\s*\{)'
@@ -98,6 +108,7 @@ workflows:
               assignment = 'signingConfig signingConfigs.release'
 
           match = re.search(pattern, content)
+
           if not match:
               raise SystemExit("Could not find release build type")
 
@@ -110,12 +121,16 @@ workflows:
           )
 
           prefix = match.group(1)
+
           release_line = re.search(
               r'(?m)^([ \t]*)(?:getByName\("release"\)|release)\s*\{',
               prefix
           )
 
-          indent = (release_line.group(1) if release_line else "") + "    "
+          indent = (
+              release_line.group(1) if release_line else ""
+          ) + "    "
+
           new_body = "\n" + indent + assignment + body
 
           content = (
@@ -126,27 +141,81 @@ workflows:
               + content[match.end():]
           )
 
-          # flutter_secure_storage 10.3.4 requires Android API 23 or newer.
-          if is_kts:
-              content = re.sub(
-                  r'(?m)(minSdk\s*=\s*)(2[12])\b',
-                  r'\g<1>23',
-                  content
-              )
-              content = re.sub(
-                  r'(?m)(minSdkVersion\s*=\s*)(2[12])\b',
-                  r'\g<1>23',
-                  content
-              )
+          path.write_text(content)
+
+          print("Release signing configuration prepared.")
+
+          PY
+
+      - name: Configure Android SDK versions
+        script: |
+          set -e
+
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          kts = Path("android/app/build.gradle.kts")
+          groovy = Path("android/app/build.gradle")
+
+          if kts.exists():
+              path = kts
+              is_kts = True
+          elif groovy.exists():
+              path = groovy
+              is_kts = False
           else:
-              content = re.sub(
-                  r'(?m)(minSdkVersion\s+)(2[12])\b',
-                  r'\g<1>23',
-                  content
+              raise SystemExit("Android Gradle file not found")
+
+          content = path.read_text()
+
+          if is_kts:
+              sdk_pattern = (
+                  r'(?m)^([ \t]*)compileSdk\s*(?:=\s*)?.*$'
+              )
+              min_pattern = (
+                  r'(?m)^([ \t]*)minSdk\s*(?:=\s*)?.*$'
               )
 
+              sdk_replacement = r'\1compileSdk = 36'
+              min_replacement = r'\1minSdk = 23'
+
+          else:
+              sdk_pattern = (
+                  r'(?m)^([ \t]*)compileSdkVersion\s+.*$'
+              )
+              min_pattern = (
+                  r'(?m)^([ \t]*)minSdkVersion\s+.*$'
+              )
+
+              sdk_replacement = r'\1compileSdkVersion 36'
+              min_replacement = r'\1minSdkVersion 23'
+
+          content, sdk_count = re.subn(
+              sdk_pattern,
+              sdk_replacement,
+              content,
+              count=1
+          )
+
+          content, min_count = re.subn(
+              min_pattern,
+              min_replacement,
+              content,
+              count=1
+          )
+
+          if sdk_count != 1:
+              raise SystemExit("Could not set compileSdk to 36")
+
+          if min_count != 1:
+              raise SystemExit("Could not set minSdk to 23")
+
           path.write_text(content)
-          print("Release signing configuration prepared.")
+
+          print("Android compileSdk = 36")
+          print("Android minSdk = 23")
+          print("Android SDK configuration successful.")
 
           PY
 
@@ -170,7 +239,10 @@ workflows:
           from pathlib import Path
           import re
 
-          manifest = Path("android/app/src/main/AndroidManifest.xml")
+          manifest = Path(
+              "android/app/src/main/AndroidManifest.xml"
+          )
+
           content = manifest.read_text()
 
           permissions = [
@@ -180,15 +252,21 @@ workflows:
 
           for permission in permissions:
               if permission not in content:
-                  tag = f'<uses-permission android:name="{permission}"/>'
+                  tag = (
+                      f'<uses-permission android:name="{permission}"/>'
+                  )
+
                   content, count = re.subn(
                       r'(<manifest\b[^>]*>)',
                       r'\1\n    ' + tag,
                       content,
                       count=1
                   )
+
                   if count != 1:
-                      raise SystemExit("Could not add " + permission)
+                      raise SystemExit(
+                          "Could not add " + permission
+                      )
 
           if "android.speech.RecognitionService" not in content:
               queries = """
@@ -198,16 +276,21 @@ workflows:
                   </intent>
               </queries>
           """
+
               content, count = re.subn(
                   r'(<application\b)',
                   queries + r'\n    \1',
                   content,
                   count=1
               )
+
               if count != 1:
-                  raise SystemExit("Could not add speech recognition queries")
+                  raise SystemExit(
+                      "Could not add speech recognition queries"
+                  )
 
           manifest.write_text(content)
+
           print("Internet and microphone permissions configured.")
 
           PY
@@ -244,6 +327,7 @@ workflows:
           "$APKSIGNER" verify --print-certs "$APK"
 
           CERT="$("$APKSIGNER" verify --print-certs "$APK" | awk -F': ' '/certificate SHA-256 digest/ {print $2; exit}')"
+
           CERT="$(echo "$CERT" | tr -d ':' | tr '[:lower:]' '[:upper:]')"
 
           EXPECTED="26E9569943E37DF96695F3FF4D3D6F7882E0BF012A9D074D2DA55927569C82BE"
