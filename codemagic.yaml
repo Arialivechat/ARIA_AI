@@ -10,11 +10,14 @@ workflows:
         - aria_ai_release
 
     scripts:
+
+      # 1. Prepare Flutter Android project
       - name: Prepare Android project
         script: |
           set -e
           flutter create --platforms=android --project-name aria_ai .
 
+      # 2. Configure release signing
       - name: Configure Android release signing
         script: |
           set -e
@@ -53,14 +56,13 @@ workflows:
               }
           }
           '''
-              has_release_signing = (
+              has_signing = (
                   'create("release")' in content
                   or re.search(
                       r'signingConfigs\s*\{[\s\S]*?release\s*\{',
                       content
                   )
               )
-
           else:
               signing_block = '''
           signingConfigs {
@@ -72,14 +74,12 @@ workflows:
               }
           }
           '''
-              has_release_signing = bool(
-                  re.search(
-                      r'signingConfigs\s*\{[\s\S]*?release\s*\{',
-                      content
-                  )
-              )
+              has_signing = bool(re.search(
+                  r'signingConfigs\s*\{[\s\S]*?release\s*\{',
+                  content
+              ))
 
-          if not has_release_signing:
+          if not has_signing:
               content, count = re.subn(
                   r'(?m)^([ \t]*)buildTypes\s*\{',
                   lambda m: signing_block + "\n" + m.group(0),
@@ -87,9 +87,7 @@ workflows:
                   count=1
               )
               if count != 1:
-                  raise SystemExit(
-                      "Could not insert release signing configuration"
-                  )
+                  raise SystemExit("Could not insert signing configuration")
 
           if is_kts:
               pattern = (
@@ -112,16 +110,13 @@ workflows:
           if not match:
               raise SystemExit("Could not find release build type")
 
-          body = match.group(2)
-
           body = re.sub(
               r'(?m)^[ \t]*signingConfig\s*(?:=)?\s*.*(?:\n|$)',
               '',
-              body
+              match.group(2)
           )
 
           prefix = match.group(1)
-
           release_line = re.search(
               r'(?m)^([ \t]*)(?:getByName\("release"\)|release)\s*\{',
               prefix
@@ -131,22 +126,20 @@ workflows:
               release_line.group(1) if release_line else ""
           ) + "    "
 
-          new_body = "\n" + indent + assignment + body
-
           content = (
               content[:match.start()]
-              + match.group(1)
-              + new_body
+              + prefix
+              + "\n" + indent + assignment + body
               + match.group(3)
               + content[match.end():]
           )
 
           path.write_text(content)
-
-          print("Release signing configuration prepared.")
+          print("Release signing configured.")
 
           PY
 
+      # 3. Configure application SDK
       - name: Configure Android SDK versions
         script: |
           set -e
@@ -169,56 +162,49 @@ workflows:
 
           content = path.read_text()
 
-          if is_kts:
-              sdk_pattern = (
-                  r'(?m)^([ \t]*)compileSdk\s*(?:=\s*)?.*$'
-              )
-              min_pattern = (
-                  r'(?m)^([ \t]*)minSdk\s*(?:=\s*)?.*$'
+          def update_setting(content, name, value, is_kts):
+              if is_kts:
+                  pattern = (
+                      rf'(?m)^([ \t]*){name}\s*=\s*.*$'
+                  )
+                  replacement = rf'\g<1>{name} = {value}'
+              else:
+                  groovy_name = (
+                      "compileSdkVersion" if name == "compileSdk"
+                      else "minSdkVersion"
+                  )
+                  pattern = (
+                      rf'(?m)^([ \t]*){groovy_name}\s+.*$'
+                  )
+                  replacement = rf'\g<1>{groovy_name} {value}'
+
+              updated, count = re.subn(
+                  pattern, replacement, content, count=1
               )
 
-              sdk_replacement = r'\1compileSdk = 36'
-              min_replacement = r'\1minSdk = 23'
+              if count != 1:
+                  raise SystemExit(
+                      f"Could not configure {name}"
+                  )
 
-          else:
-              sdk_pattern = (
-                  r'(?m)^([ \t]*)compileSdkVersion\s+.*$'
-              )
-              min_pattern = (
-                  r'(?m)^([ \t]*)minSdkVersion\s+.*$'
-              )
+              return updated
 
-              sdk_replacement = r'\1compileSdkVersion 36'
-              min_replacement = r'\1minSdkVersion 23'
-
-          content, sdk_count = re.subn(
-              sdk_pattern,
-              sdk_replacement,
-              content,
-              count=1
+          content = update_setting(
+              content, "compileSdk", 36, is_kts
           )
 
-          content, min_count = re.subn(
-              min_pattern,
-              min_replacement,
-              content,
-              count=1
+          content = update_setting(
+              content, "minSdk", 23, is_kts
           )
-
-          if sdk_count != 1:
-              raise SystemExit("Could not set compileSdk to 36")
-
-          if min_count != 1:
-              raise SystemExit("Could not set minSdk to 23")
 
           path.write_text(content)
 
-          print("Android compileSdk = 36")
-          print("Android minSdk = 23")
-          print("Android SDK configuration successful.")
+          print("Application compileSdk = 36")
+          print("Application minSdk = 23")
 
           PY
 
+      # 4. Verify signing key
       - name: Verify release keystore
         script: |
           set -e
@@ -231,6 +217,7 @@ workflows:
 
           echo "Release keystore is available."
 
+      # 5. Configure permissions
       - name: Configure Android permissions
         script: |
           set -e
@@ -291,26 +278,117 @@ workflows:
 
           manifest.write_text(content)
 
-          print("Internet and microphone permissions configured.")
+          print("Android permissions configured.")
 
           PY
 
+      # 6. Get Flutter packages
       - name: Get Flutter packages
         script: |
           set -e
           flutter pub get
 
+      # 7. Fix file_picker SDK
+      - name: Fix file_picker Android SDK
+        script: |
+          set -e
+
+          python3 - <<'PY'
+          import json
+          import re
+          from pathlib import Path
+          from urllib.parse import urlparse, unquote
+
+          config = Path(".dart_tool/package_config.json")
+
+          if not config.exists():
+              raise SystemExit("Package config not found")
+
+          data = json.loads(config.read_text())
+
+          package = next(
+              (
+                  p for p in data["packages"]
+                  if p["name"] == "file_picker"
+              ),
+              None
+          )
+
+          if package is None:
+              raise SystemExit("file_picker package not found")
+
+          uri = urlparse(package["rootUri"])
+
+          if uri.scheme == "file":
+              root = Path(unquote(uri.path))
+          else:
+              root = (
+                  config.parent / unquote(package["rootUri"])
+              ).resolve()
+
+          android = root / "android"
+
+          candidates = [
+              android / "build.gradle.kts",
+              android / "build.gradle"
+          ]
+
+          gradle = next(
+              (p for p in candidates if p.exists()),
+              None
+          )
+
+          if gradle is None:
+              raise SystemExit(
+                  "file_picker Android Gradle file not found"
+              )
+
+          content = gradle.read_text()
+
+          if gradle.suffix == ".kts":
+              pattern = (
+                  r'(?m)^([ \t]*)compileSdk\s*=\s*.*$'
+              )
+              replacement = r'\g<1>compileSdk = 36'
+          else:
+              pattern = (
+                  r'(?m)^([ \t]*)compileSdkVersion\s+.*$'
+              )
+              replacement = r'\g<1>compileSdkVersion 36'
+
+          updated, count = re.subn(
+              pattern,
+              replacement,
+              content,
+              count=1
+          )
+
+          if count != 1:
+              raise SystemExit(
+                  "Could not update file_picker compileSdk"
+              )
+
+          gradle.write_text(updated)
+
+          print("file_picker compileSdk = 36")
+          print("file_picker Android SDK fixed.")
+
+          PY
+
+      # 8. Verify Flutter project
       - name: Check Flutter project
         script: |
           set -e
           flutter --version
           flutter pub deps
 
+      # 9. Build APK
       - name: Build signed release APK
         script: |
           set -e
           flutter build apk --release
 
+      # 10. Verify APK signature
       - name: Verify APK signature
         script: |
           set -e
@@ -333,8 +411,8 @@ workflows:
           EXPECTED="26E9569943E37DF96695F3FF4D3D6F7882E0BF012A9D074D2DA55927569C82BE"
 
           if [ "$CERT" != "$EXPECTED" ]; then
-            echo "ERROR: APK was not signed with the expected ARIA AI release key."
-            exit 1
+              echo "ERROR: Wrong ARIA AI release certificate."
+              exit 1
           fi
 
           echo "Correct ARIA AI release certificate verified."
