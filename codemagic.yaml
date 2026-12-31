@@ -11,10 +11,11 @@ workflows:
         - aria_ai_release
 
     scripts:
-      - name: Create Android project files
-        script: flutter create --platforms=android --project-name aria_ai .
+      - name: Prepare Android project
+        script: |
+          flutter create --platforms=android --project-name aria_ai .
 
-      - name: Configure permanent release signing
+      - name: Configure release signing
         script: |
           python3 - <<'PY'
           from pathlib import Path
@@ -27,23 +28,28 @@ workflows:
               path = kts
               content = path.read_text()
 
-              if 'create("release")' not in content:
-                  signing = '''
+              signing = '''
               signingConfigs {
                   create("release") {
-                      storeFile = file(System.getenv("CM_KEYSTORE_PATH")!!)
+                      val keystorePath = System.getenv("CM_KEYSTORE_PATH")
+                          ?: error("CM_KEYSTORE_PATH is missing")
+                      storeFile = file(keystorePath)
                       storePassword = System.getenv("CM_KEYSTORE_PASSWORD")
                       keyAlias = System.getenv("CM_KEY_ALIAS")
                       keyPassword = System.getenv("CM_KEY_PASSWORD")
                   }
               }
           '''
-                  content = re.sub(
-                      r'(?m)^android\s*\{',
-                      lambda m: m.group(0) + signing,
+
+              if 'create("release")' not in content:
+                  content, count = re.subn(
+                      r'(?m)^([ \t]*)buildTypes\s*\{',
+                      lambda m: signing + "\n" + m.group(0),
                       content,
                       count=1
                   )
+                  if count == 0:
+                      raise SystemExit("buildTypes block not found")
 
               content, count = re.subn(
                   r'signingConfig\s*=\s*signingConfigs\.getByName\("debug"\)',
@@ -53,7 +59,7 @@ workflows:
               )
 
               if count == 0 and 'signingConfig = signingConfigs.getByName("release")' not in content:
-                  raise SystemExit("Could not configure Kotlin release signing")
+                  raise SystemExit("Release signing assignment not found")
 
               path.write_text(content)
 
@@ -61,11 +67,7 @@ workflows:
               path = groovy
               content = path.read_text()
 
-              if not re.search(r'(?m)^\s*release\s*\{', content):
-                  raise SystemExit("Release build type not found")
-
-              if 'signingConfigs' not in content:
-                  signing = '''
+              signing = '''
               signingConfigs {
                   release {
                       storeFile file(System.getenv("CM_KEYSTORE_PATH"))
@@ -75,12 +77,19 @@ workflows:
                   }
               }
           '''
-                  content = re.sub(
-                      r'(?m)^android\s*\{',
-                      lambda m: m.group(0) + signing,
+
+              if not re.search(r'(?m)^\s*release\s*\{', content):
+                  raise SystemExit("Release build type not found")
+
+              if not re.search(r'(?m)^\s*signingConfigs\s*\{', content):
+                  content, count = re.subn(
+                      r'(?m)^([ \t]*)buildTypes\s*\{',
+                      lambda m: signing + "\n" + m.group(0),
                       content,
                       count=1
                   )
+                  if count == 0:
+                      raise SystemExit("buildTypes block not found")
 
               content, count = re.subn(
                   r'signingConfig\s+signingConfigs\.debug',
@@ -90,15 +99,28 @@ workflows:
               )
 
               if count == 0 and 'signingConfig signingConfigs.release' not in content:
-                  raise SystemExit("Could not configure Groovy release signing")
+                  raise SystemExit("Release signing assignment not found")
 
               path.write_text(content)
 
           else:
               raise SystemExit("Android Gradle file not found")
 
-          print("Permanent ARIA AI release signing configured")
+          print("ARIA AI release signing configured")
+
           PY
+
+      - name: Verify release keystore
+        script: |
+          set -e
+
+          test -n "$CM_KEYSTORE_PATH"
+          test -f "$CM_KEYSTORE_PATH"
+          test -n "$CM_KEYSTORE_PASSWORD"
+          test -n "$CM_KEY_ALIAS"
+          test -n "$CM_KEY_PASSWORD"
+
+          echo "Release keystore is available"
 
       - name: Enable Android Internet Permission
         script: |
@@ -112,85 +134,33 @@ workflows:
           permission = '<uses-permission android:name="android.permission.INTERNET"/>'
 
           if "android.permission.INTERNET" not in content:
-              content = re.sub(
+              content, count = re.subn(
                   r'(<manifest\b[^>]*>)',
                   r'\1\n    ' + permission,
                   content,
                   count=1
               )
+
+              if count == 0:
+                  raise SystemExit("Manifest opening tag not found")
+
               manifest.write_text(content)
 
-          print("Internet permission enabled")
+          print("Internet permission verified")
+
           PY
 
       - name: Get Flutter packages
         script: flutter pub get
 
-      - name: Fix Android SDK and image picker lint
+      - name: Check Flutter project
         script: |
-          python3 - <<'PY'
-          from pathlib import Path
-          import os
-          import re
+          flutter --version
+          flutter pub deps
 
-          roots = {
-              Path.home() / ".pub-cache" / "hosted" / "pub.dev",
-              Path(os.environ.get("PUB_CACHE", "/nonexistent")) / "hosted" / "pub.dev"
-          }
-
-          for root in roots:
-              if not root.exists():
-                  continue
-
-              for pattern in [
-                  "file_picker-*/android/build.gradle",
-                  "file_picker-*/android/build.gradle.kts",
-                  "flutter_plugin_android_lifecycle-*/android/build.gradle",
-                  "flutter_plugin_android_lifecycle-*/android/build.gradle.kts"
-              ]:
-                  for p in root.glob(pattern):
-                      s = p.read_text()
-                      s, n = re.subn(
-                          r'(?m)^(\s*compileSdk(?:Version)?\s*(?:=\s*)?)(?:flutter\.compileSdkVersion|34)(\s*)$',
-                          r'\g<1>36\g<2>', s
-                      )
-                      if n:
-                          p.write_text(s)
-                          print("SDK 36:", p)
-
-              for pattern in [
-                  "image_picker_android-*/android/build.gradle",
-                  "image_picker_android-*/android/build.gradle.kts"
-              ]:
-                  for p in root.glob(pattern):
-                      s = p.read_text()
-
-                      if p.suffix == ".kts":
-                          addition = """
-          tasks.configureEach {
-              if (name.startsWith("lintVital")) {
-                  enabled = false
-              }
-          }
-          """
-                      else:
-                          addition = """
-          tasks.configureEach { task ->
-              if (task.name.startsWith("lintVital")) {
-                  task.enabled = false
-              }
-          }
-          """
-
-                      if "task.name.startsWith(\"lintVital\")" not in s and "if (name.startsWith(\"lintVital\"))" not in s:
-                          p.write_text(s + "\n" + addition)
-
-                      print("Lint configuration:", p)
-
-          PY
-
-      - name: Build Android APK
-        script: flutter build apk --release
+      - name: Build signed release APK
+        script: |
+          flutter build apk --release
 
     artifacts:
       - build/app/outputs/flutter-apk/app-release.apk
