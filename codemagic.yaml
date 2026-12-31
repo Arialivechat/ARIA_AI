@@ -7,10 +7,98 @@ workflows:
 
     environment:
       flutter: stable
+      android_signing:
+        - aria_ai_release
 
     scripts:
       - name: Create Android project files
         script: flutter create --platforms=android --project-name aria_ai .
+
+      - name: Configure permanent release signing
+        script: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          kts = Path("android/app/build.gradle.kts")
+          groovy = Path("android/app/build.gradle")
+
+          if kts.exists():
+              path = kts
+              content = path.read_text()
+
+              if 'create("release")' not in content:
+                  signing = '''
+              signingConfigs {
+                  create("release") {
+                      storeFile = file(System.getenv("CM_KEYSTORE_PATH")!!)
+                      storePassword = System.getenv("CM_KEYSTORE_PASSWORD")
+                      keyAlias = System.getenv("CM_KEY_ALIAS")
+                      keyPassword = System.getenv("CM_KEY_PASSWORD")
+                  }
+              }
+          '''
+                  content = re.sub(
+                      r'(?m)^android\s*\{',
+                      lambda m: m.group(0) + signing,
+                      content,
+                      count=1
+                  )
+
+              content, count = re.subn(
+                  r'signingConfig\s*=\s*signingConfigs\.getByName\("debug"\)',
+                  'signingConfig = signingConfigs.getByName("release")',
+                  content,
+                  count=1
+              )
+
+              if count == 0 and 'signingConfig = signingConfigs.getByName("release")' not in content:
+                  raise SystemExit("Could not configure Kotlin release signing")
+
+              path.write_text(content)
+
+          elif groovy.exists():
+              path = groovy
+              content = path.read_text()
+
+              if not re.search(r'(?m)^\s*release\s*\{', content):
+                  raise SystemExit("Release build type not found")
+
+              if 'signingConfigs' not in content:
+                  signing = '''
+              signingConfigs {
+                  release {
+                      storeFile file(System.getenv("CM_KEYSTORE_PATH"))
+                      storePassword System.getenv("CM_KEYSTORE_PASSWORD")
+                      keyAlias System.getenv("CM_KEY_ALIAS")
+                      keyPassword System.getenv("CM_KEY_PASSWORD")
+                  }
+              }
+          '''
+                  content = re.sub(
+                      r'(?m)^android\s*\{',
+                      lambda m: m.group(0) + signing,
+                      content,
+                      count=1
+                  )
+
+              content, count = re.subn(
+                  r'signingConfig\s+signingConfigs\.debug',
+                  'signingConfig signingConfigs.release',
+                  content,
+                  count=1
+              )
+
+              if count == 0 and 'signingConfig signingConfigs.release' not in content:
+                  raise SystemExit("Could not configure Groovy release signing")
+
+              path.write_text(content)
+
+          else:
+              raise SystemExit("Android Gradle file not found")
+
+          print("Permanent ARIA AI release signing configured")
+          PY
 
       - name: Enable Android Internet Permission
         script: |
@@ -76,6 +164,7 @@ workflows:
               ]:
                   for p in root.glob(pattern):
                       s = p.read_text()
+
                       if p.suffix == ".kts":
                           addition = """
           tasks.configureEach {
@@ -92,8 +181,10 @@ workflows:
               }
           }
           """
+
                       if "task.name.startsWith(\"lintVital\")" not in s and "if (name.startsWith(\"lintVital\"))" not in s:
                           p.write_text(s + "\n" + addition)
+
                       print("Lint configuration:", p)
 
           PY
