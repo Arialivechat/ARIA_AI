@@ -1,4 +1,3 @@
-
 workflows:
   aria-ai-android:
     name: ARIA AI Android
@@ -13,10 +12,13 @@ workflows:
     scripts:
       - name: Prepare Android project
         script: |
+          set -e
           flutter create --platforms=android --project-name aria_ai .
 
-      - name: Configure release signing
+      - name: Configure Android release signing
         script: |
+          set -e
+
           python3 - <<'PY'
           from pathlib import Path
           import re
@@ -26,87 +28,125 @@ workflows:
 
           if kts.exists():
               path = kts
-              content = path.read_text()
-
-              signing = '''
-              signingConfigs {
-                  create("release") {
-                      val keystorePath = System.getenv("CM_KEYSTORE_PATH")
-                          ?: error("CM_KEYSTORE_PATH is missing")
-                      storeFile = file(keystorePath)
-                      storePassword = System.getenv("CM_KEYSTORE_PASSWORD")
-                      keyAlias = System.getenv("CM_KEY_ALIAS")
-                      keyPassword = System.getenv("CM_KEY_PASSWORD")
-                  }
-              }
-          '''
-
-              if 'create("release")' not in content:
-                  content, count = re.subn(
-                      r'(?m)^([ \t]*)buildTypes\s*\{',
-                      lambda m: signing + "\n" + m.group(0),
-                      content,
-                      count=1
-                  )
-                  if count == 0:
-                      raise SystemExit("buildTypes block not found")
-
-              content, count = re.subn(
-                  r'signingConfig\s*=\s*signingConfigs\.getByName\("debug"\)',
-                  'signingConfig = signingConfigs.getByName("release")',
-                  content,
-                  count=1
-              )
-
-              if count == 0 and 'signingConfig = signingConfigs.getByName("release")' not in content:
-                  raise SystemExit("Release signing assignment not found")
-
-              path.write_text(content)
-
+              is_kts = True
           elif groovy.exists():
               path = groovy
-              content = path.read_text()
-
-              signing = '''
-              signingConfigs {
-                  release {
-                      storeFile file(System.getenv("CM_KEYSTORE_PATH"))
-                      storePassword System.getenv("CM_KEYSTORE_PASSWORD")
-                      keyAlias System.getenv("CM_KEY_ALIAS")
-                      keyPassword System.getenv("CM_KEY_PASSWORD")
-                  }
-              }
-          '''
-
-              if not re.search(r'(?m)^\s*release\s*\{', content):
-                  raise SystemExit("Release build type not found")
-
-              if not re.search(r'(?m)^\s*signingConfigs\s*\{', content):
-                  content, count = re.subn(
-                      r'(?m)^([ \t]*)buildTypes\s*\{',
-                      lambda m: signing + "\n" + m.group(0),
-                      content,
-                      count=1
-                  )
-                  if count == 0:
-                      raise SystemExit("buildTypes block not found")
-
-              content, count = re.subn(
-                  r'signingConfig\s+signingConfigs\.debug',
-                  'signingConfig signingConfigs.release',
-                  content,
-                  count=1
-              )
-
-              if count == 0 and 'signingConfig signingConfigs.release' not in content:
-                  raise SystemExit("Release signing assignment not found")
-
-              path.write_text(content)
-
+              is_kts = False
           else:
               raise SystemExit("Android Gradle file not found")
 
-          print("ARIA AI release signing configured")
+          content = path.read_text()
+
+          if is_kts:
+              signing_block = '''
+          signingConfigs {
+              create("release") {
+                  val ks = System.getenv("CM_KEYSTORE_PATH")
+                      ?: error("CM_KEYSTORE_PATH is missing")
+                  storeFile = file(ks)
+                  storePassword = System.getenv("CM_KEYSTORE_PASSWORD")
+                      ?: error("CM_KEYSTORE_PASSWORD is missing")
+                  keyAlias = System.getenv("CM_KEY_ALIAS")
+                      ?: error("CM_KEY_ALIAS is missing")
+                  keyPassword = System.getenv("CM_KEY_PASSWORD")
+                      ?: error("CM_KEY_PASSWORD is missing")
+              }
+          }
+          '''
+              has_release_signing = (
+                  'create("release")' in content
+                  or re.search(r'signingConfigs\s*\{[\s\S]*?release\s*\{', content)
+              )
+
+          else:
+              signing_block = '''
+          signingConfigs {
+              release {
+                  storeFile file(System.getenv("CM_KEYSTORE_PATH"))
+                  storePassword System.getenv("CM_KEYSTORE_PASSWORD")
+                  keyAlias System.getenv("CM_KEY_ALIAS")
+                  keyPassword System.getenv("CM_KEY_PASSWORD")
+              }
+          }
+          '''
+              has_release_signing = bool(
+                  re.search(r'signingConfigs\s*\{[\s\S]*?release\s*\{', content)
+              )
+
+          if not has_release_signing:
+              content, count = re.subn(
+                  r'(?m)^([ \t]*)buildTypes\s*\{',
+                  lambda m: signing_block + "\n" + m.group(0),
+                  content,
+                  count=1
+              )
+              if count != 1:
+                  raise SystemExit("Could not insert release signing configuration")
+
+          if is_kts:
+              pattern = (
+                  r'(?s)(buildTypes\s*\{.*?'
+                  r'(?:getByName\("release"\)|release)\s*\{)'
+                  r'(.*?)(\n[ \t]*\})'
+              )
+              assignment = 'signingConfig = signingConfigs.getByName("release")'
+          else:
+              pattern = (
+                  r'(?s)(buildTypes\s*\{.*?release\s*\{)'
+                  r'(.*?)(\n[ \t]*\})'
+              )
+              assignment = 'signingConfig signingConfigs.release'
+
+          match = re.search(pattern, content)
+          if not match:
+              raise SystemExit("Could not find release build type")
+
+          body = match.group(2)
+
+          body = re.sub(
+              r'(?m)^[ \t]*signingConfig\s*(?:=)?\s*.*(?:\n|$)',
+              '',
+              body
+          )
+
+          prefix = match.group(1)
+          release_line = re.search(
+              r'(?m)^([ \t]*)(?:getByName\("release"\)|release)\s*\{',
+              prefix
+          )
+
+          indent = (release_line.group(1) if release_line else "") + "    "
+          new_body = "\n" + indent + assignment + body
+
+          content = (
+              content[:match.start()]
+              + match.group(1)
+              + new_body
+              + match.group(3)
+              + content[match.end():]
+          )
+
+          # flutter_secure_storage 10.3.4 requires Android API 23 or newer.
+          if is_kts:
+              content = re.sub(
+                  r'(?m)(minSdk\s*=\s*)(2[12])\b',
+                  r'\g<1>23',
+                  content
+              )
+              content = re.sub(
+                  r'(?m)(minSdkVersion\s*=\s*)(2[12])\b',
+                  r'\g<1>23',
+                  content
+              )
+          else:
+              content = re.sub(
+                  r'(?m)(minSdkVersion\s+)(2[12])\b',
+                  r'\g<1>23',
+                  content
+              )
+
+          path.write_text(content)
+          print("Release signing configuration prepared.")
 
           PY
 
@@ -120,10 +160,12 @@ workflows:
           test -n "$CM_KEY_ALIAS"
           test -n "$CM_KEY_PASSWORD"
 
-          echo "Release keystore is available"
+          echo "Release keystore is available."
 
-      - name: Enable Android Internet Permission
+      - name: Configure Android permissions
         script: |
+          set -e
+
           python3 - <<'PY'
           from pathlib import Path
           import re
@@ -131,36 +173,87 @@ workflows:
           manifest = Path("android/app/src/main/AndroidManifest.xml")
           content = manifest.read_text()
 
-          permission = '<uses-permission android:name="android.permission.INTERNET"/>'
+          permissions = [
+              "android.permission.INTERNET",
+              "android.permission.RECORD_AUDIO",
+          ]
 
-          if "android.permission.INTERNET" not in content:
+          for permission in permissions:
+              if permission not in content:
+                  tag = f'<uses-permission android:name="{permission}"/>'
+                  content, count = re.subn(
+                      r'(<manifest\b[^>]*>)',
+                      r'\1\n    ' + tag,
+                      content,
+                      count=1
+                  )
+                  if count != 1:
+                      raise SystemExit("Could not add " + permission)
+
+          if "android.speech.RecognitionService" not in content:
+              queries = """
+              <queries>
+                  <intent>
+                      <action android:name="android.speech.RecognitionService"/>
+                  </intent>
+              </queries>
+          """
               content, count = re.subn(
-                  r'(<manifest\b[^>]*>)',
-                  r'\1\n    ' + permission,
+                  r'(<application\b)',
+                  queries + r'\n    \1',
                   content,
                   count=1
               )
+              if count != 1:
+                  raise SystemExit("Could not add speech recognition queries")
 
-              if count == 0:
-                  raise SystemExit("Manifest opening tag not found")
-
-              manifest.write_text(content)
-
-          print("Internet permission verified")
+          manifest.write_text(content)
+          print("Internet and microphone permissions configured.")
 
           PY
 
       - name: Get Flutter packages
-        script: flutter pub get
+        script: |
+          set -e
+          flutter pub get
 
       - name: Check Flutter project
         script: |
+          set -e
           flutter --version
           flutter pub deps
 
       - name: Build signed release APK
         script: |
+          set -e
           flutter build apk --release
+
+      - name: Verify APK signature
+        script: |
+          set -e
+
+          APK="build/app/outputs/flutter-apk/app-release.apk"
+          test -f "$APK"
+
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          test -n "$SDK"
+
+          APKSIGNER="$(find "$SDK/build-tools" -name apksigner -type f | sort -V | tail -n 1)"
+          test -n "$APKSIGNER"
+
+          "$APKSIGNER" verify --print-certs "$APK"
+
+          CERT="$("$APKSIGNER" verify --print-certs "$APK" | awk -F': ' '/certificate SHA-256 digest/ {print $2; exit}')"
+          CERT="$(echo "$CERT" | tr -d ':' | tr '[:lower:]' '[:upper:]')"
+
+          EXPECTED="26E9569943E37DF96695F3FF4D3D6F7882E0BF012A9D074D2DA55927569C82BE"
+
+          if [ "$CERT" != "$EXPECTED" ]; then
+            echo "ERROR: APK was not signed with the expected ARIA AI release key."
+            exit 1
+          fi
+
+          echo "Correct ARIA AI release certificate verified."
 
     artifacts:
       - build/app/outputs/flutter-apk/app-release.apk
