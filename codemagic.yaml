@@ -1,3 +1,4 @@
+
 workflows:
   aria-ai-android:
     name: ARIA AI Android
@@ -136,7 +137,6 @@ workflows:
 
           path.write_text(content)
           print("Release signing configured.")
-
           PY
 
       # 3. Configure application SDK
@@ -164,18 +164,14 @@ workflows:
 
           def update_setting(content, name, value, is_kts):
               if is_kts:
-                  pattern = (
-                      rf'(?m)^([ \t]*){name}\s*=\s*.*$'
-                  )
+                  pattern = rf'(?m)^([ \t]*){name}\s*=\s*.*$'
                   replacement = rf'\g<1>{name} = {value}'
               else:
                   groovy_name = (
                       "compileSdkVersion" if name == "compileSdk"
                       else "minSdkVersion"
                   )
-                  pattern = (
-                      rf'(?m)^([ \t]*){groovy_name}\s+.*$'
-                  )
+                  pattern = rf'(?m)^([ \t]*){groovy_name}\s+.*$'
                   replacement = rf'\g<1>{groovy_name} {value}'
 
               updated, count = re.subn(
@@ -183,25 +179,17 @@ workflows:
               )
 
               if count != 1:
-                  raise SystemExit(
-                      f"Could not configure {name}"
-                  )
+                  raise SystemExit(f"Could not configure {name}")
 
               return updated
 
-          content = update_setting(
-              content, "compileSdk", 36, is_kts
-          )
-
-          content = update_setting(
-              content, "minSdk", 23, is_kts
-          )
+          content = update_setting(content, "compileSdk", 36, is_kts)
+          content = update_setting(content, "minSdk", 23, is_kts)
 
           path.write_text(content)
 
           print("Application compileSdk = 36")
           print("Application minSdk = 23")
-
           PY
 
       # 4. Verify signing key
@@ -251,9 +239,7 @@ workflows:
                   )
 
                   if count != 1:
-                      raise SystemExit(
-                          "Could not add " + permission
-                      )
+                      raise SystemExit("Could not add " + permission)
 
           if "android.speech.RecognitionService" not in content:
               queries = """
@@ -277,9 +263,7 @@ workflows:
                   )
 
           manifest.write_text(content)
-
           print("Android permissions configured.")
-
           PY
 
       # 6. Get Flutter packages
@@ -345,34 +329,45 @@ workflows:
 
           content = gradle.read_text()
 
-          if gradle.suffix == ".kts":
-              pattern = (
-                  r'(?m)^([ \t]*)compileSdk\s*=\s*.*$'
-              )
-              replacement = r'\g<1>compileSdk = 36'
-          else:
-              pattern = (
-                  r'(?m)^([ \t]*)compileSdkVersion\s+.*$'
-              )
-              replacement = r'\g<1>compileSdkVersion 36'
+          # Supports both:
+          # compileSdk = flutter.compileSdkVersion
+          # compileSdk flutter.compileSdkVersion
+          # compileSdkVersion flutter.compileSdkVersion
 
-          updated, count = re.subn(
-              pattern,
-              replacement,
-              content,
-              count=1
+          pattern = re.compile(
+              r'(?m)^([ \t]*)(compileSdkVersion|compileSdk)'
+              r'\s*(?:=\s*)?.*$'
           )
 
-          if count != 1:
+          matches = list(pattern.finditer(content))
+
+          if not matches:
+              print("Gradle file:", gradle)
+              print("Could not find compileSdk setting.")
+              print(content)
               raise SystemExit(
-                  "Could not update file_picker compileSdk"
+                  "ERROR: Could not detect file_picker compileSdk"
               )
+
+          def replace_sdk(match):
+              indent = match.group(1)
+              setting = match.group(2)
+
+              if gradle.suffix == ".kts":
+                  return indent + "compileSdk = 36"
+
+              return indent + setting + " 36"
+
+          updated = pattern.sub(replace_sdk, content)
 
           gradle.write_text(updated)
 
-          print("file_picker compileSdk = 36")
-          print("file_picker Android SDK fixed.")
+          print("SUCCESS: file_picker compileSdk updated to 36.")
+          print("Gradle file:", gradle)
 
+          for line in updated.splitlines():
+              if "compileSdk" in line:
+                  print(line)
           PY
 
       # 8. Verify Flutter project
