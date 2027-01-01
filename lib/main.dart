@@ -1956,7 +1956,8 @@ class _AriaHomeState extends State<AriaHome> {
 
 // --------------------------------------------------
 // ARIA AI VOICE CALL
-// --------------------------------------------------class VoiceCallPage extends StatefulWidget {
+// --------------------------------------------------
+class VoiceCallPage extends StatefulWidget {
   final Color accent;
   final String username;
   final Future<String> Function(String) onSendVoiceMessage;
