@@ -1,4 +1,3 @@
-
 import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
@@ -386,6 +385,29 @@ class _AriaHomeState extends State<AriaHome> {
     throw Exception('پاسخ خالی از سرور دریافت شد.');
   }
 
+  List<Map<String, dynamic>> buildApiMessages(
+    ChatConversation conversation,
+  ) {
+    final validMessages = conversation.messages
+        .where((m) => m.text.trim().isNotEmpty)
+        .toList();
+
+    final lastMessages = validMessages.length > 20
+        ? validMessages.sublist(validMessages.length - 20)
+        : validMessages;
+
+    return lastMessages.map((m) {
+      final content = m.text.length > 8000
+          ? m.text.substring(0, 8000)
+          : m.text;
+
+      return {
+        'role': m.isUser ? 'user' : 'assistant',
+        'content': content,
+      };
+    }).toList();
+  }
+
   // --------------------------------------------------
   // WEBSITE
   // --------------------------------------------------
@@ -437,7 +459,6 @@ class _AriaHomeState extends State<AriaHome> {
         } catch (e) {
           final error = cleanError(e);
 
-          // اگر اینترنت قطع باشد، نشست محلی را پاک نمی‌کنیم.
           if (error.contains('نشست حساب معتبر نیست')) {
             await clearLocalSession();
           } else {
@@ -521,7 +542,6 @@ class _AriaHomeState extends State<AriaHome> {
     required String newToken,
     required String newUsername,
   }) async {
-    // گفتگوهای مهمان را قبل از تغییر کلید ذخیره می‌کنیم.
     await saveLocalData();
 
     token = newToken;
@@ -896,9 +916,7 @@ class _AriaHomeState extends State<AriaHome> {
       setState(() => isListening = false);
       showMessage('شروع میکروفن ناموفق بود: ${cleanError(e)}');
     }
-  }
-
-  // --------------------------------------------------
+  }  // --------------------------------------------------
   // API REQUESTS
   // --------------------------------------------------
 
@@ -947,12 +965,7 @@ class _AriaHomeState extends State<AriaHome> {
     scrollToBottom();
 
     try {
-      final messages = conversation.messages
-          .map((m) => {
-                'role': m.isUser ? 'user' : 'assistant',
-                'content': m.text,
-              })
-          .toList();
+      final messages = buildApiMessages(conversation);
 
       final data = await postJson(
         eduMode ? '/edu' : '/chat',
@@ -1109,12 +1122,7 @@ class _AriaHomeState extends State<AriaHome> {
           );
         }
       } else {
-        final messages = conversation.messages
-            .map((m) => {
-                  'role': m.isUser ? 'user' : 'assistant',
-                  'content': m.text,
-                })
-            .toList();
+        final messages = buildApiMessages(conversation);
 
         data = await postJson(
           eduMode ? '/edu' : '/chat',
@@ -1948,9 +1956,7 @@ class _AriaHomeState extends State<AriaHome> {
 
 // --------------------------------------------------
 // ARIA AI VOICE CALL
-// --------------------------------------------------
-
-class VoiceCallPage extends StatefulWidget {
+// --------------------------------------------------class VoiceCallPage extends StatefulWidget {
   final Color accent;
   final String username;
   final Future<String> Function(String) onSendVoiceMessage;
@@ -2117,8 +2123,6 @@ class _VoiceCallPageState extends State<VoiceCallPage> {
   Future<void> handleFinalSpeech(String words) async {
     if (busy || ended || words.trim().isEmpty) return;
 
-    // قبل از توقف میکروفن، وضعیت busy را فعال می‌کنیم
-    // تا یک نتیجه نهایی دوبار ارسال نشود.
     setState(() {
       busy = true;
       listening = false;
