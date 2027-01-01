@@ -430,13 +430,22 @@ workflows:
           APKSIGNER="$(find "$SDK/build-tools" -name apksigner -type f | sort -V | tail -n 1)"
           test -n "$APKSIGNER"
 
-          "$APKSIGNER" verify --print-certs "$APK"
+          SIGN_OUTPUT="$("$APKSIGNER" verify --print-certs "$APK" 2>&1)"
+          echo "$SIGN_OUTPUT"
 
-          CERT="$("$APKSIGNER" verify --print-certs "$APK" | awk -F': ' '/certificate SHA-256 digest/ {print $2; exit}')"
+          CERT="$(printf '%s\n' "$SIGN_OUTPUT" | awk '/certificate SHA-256 digest:/ {print $NF; exit}')"
 
-          CERT="$(echo "$CERT" | tr -d ':' | tr '[:lower:]' '[:upper:]')"
+          CERT="$(printf '%s' "$CERT" | tr -d '[:space:]:' | tr '[:upper:]' '[:lower:]')"
 
-          EXPECTED="26E9569943E37DF96695F3FF4D3D6F7882E0BF012A9D074D2DA55927569C82BE"
+          EXPECTED="26e9569943e37df96695f3ff4d3d6f7882e0bf012a9d074d2da55927569c82be"
+
+          echo "Actual certificate:   [$CERT]"
+          echo "Expected certificate: [$EXPECTED]"
+
+          if [ -z "$CERT" ]; then
+              echo "ERROR: Could not read APK certificate."
+              exit 1
+          fi
 
           if [ "$CERT" != "$EXPECTED" ]; then
               echo "ERROR: Wrong ARIA AI release certificate."
