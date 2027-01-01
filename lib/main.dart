@@ -1,6 +1,8 @@
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_markdown/flutter_markdown.dart';
@@ -91,6 +93,103 @@ class ChatConversation {
 }
 
 // --------------------------------------------------
+// HTTP API
+// --------------------------------------------------
+
+class AriaApi {
+  static Map<String, dynamic> decodeResponse(
+    http.Response response,
+  ) {
+    dynamic decoded;
+
+    try {
+      decoded = jsonDecode(utf8.decode(response.bodyBytes));
+    } catch (_) {
+      throw Exception(
+        'پاسخ سرور قابل خواندن نیست. لطفاً دوباره تلاش کن.',
+      );
+    }
+
+    if (decoded is! Map) {
+      throw Exception('ساختار پاسخ سرور معتبر نیست.');
+    }
+
+    final data = Map<String, dynamic>.from(decoded);
+
+    if (response.statusCode == 401) {
+      throw Exception(
+        'نشست حساب معتبر نیست. دوباره وارد حساب شو.',
+      );
+    }
+
+    if (response.statusCode == 429) {
+      throw Exception(
+        data['error']?.toString() ??
+            'تعداد درخواست‌ها زیاد است. کمی بعد تلاش کن.',
+      );
+    }
+
+    if (response.statusCode < 200 ||
+        response.statusCode >= 300 ||
+        data['success'] == false) {
+      throw Exception(
+        data['error']?.toString() ??
+            'خطای سرور (${response.statusCode})',
+      );
+    }
+
+    return data;
+  }
+
+  static Future<Map<String, dynamic>> post(
+    String path,
+    Map<String, dynamic> body, {
+    String token = '',
+    Duration timeout = const Duration(seconds: 150),
+  }) async {
+    final headers = <String, String>{
+      'Content-Type': 'application/json; charset=utf-8',
+      'Accept': 'application/json',
+    };
+
+    if (token.isNotEmpty) {
+      headers['Authorization'] = 'Bearer $token';
+    }
+
+    final uri = Uri.parse('$workerUrl$path');
+
+    try {
+      final response = await http
+          .post(
+            uri,
+            headers: headers,
+            body: utf8.encode(jsonEncode(body)),
+          )
+          .timeout(timeout);
+
+      return decodeResponse(response);
+    } on TimeoutException {
+      throw Exception(
+        'زمان پاسخ‌گویی سرور تمام شد. اینترنت را بررسی کن و دوباره تلاش کن.',
+      );
+    } on SocketException {
+      throw Exception(
+        'اتصال اینترنت برقرار نیست یا سرور در دسترس نیست.',
+      );
+    } on http.ClientException {
+      throw Exception(
+        'ارتباط با سرور قطع شد. اتصال اینترنت یا VPN را بررسی کن.',
+      );
+    } on FormatException {
+      throw Exception('اطلاعات ارسالی یا دریافتی معتبر نیست.');
+    } catch (e) {
+      if (e is Exception) rethrow;
+      throw Exception('خطای ناشناخته در ارتباط با سرور.');
+    }
+  }
+}
+
+// --------------------------------------------------
 // APP
 // --------------------------------------------------
 
@@ -147,30 +246,26 @@ class _AriaAIState extends State<AriaAI> {
 
   @override
   Widget build(BuildContext context) {
-    final lightTheme = ThemeData(
-      brightness: Brightness.light,
-      colorScheme: ColorScheme.fromSeed(
-        seedColor: accent,
-        brightness: Brightness.light,
-      ),
-      useMaterial3: true,
-    );
-
-    final darkTheme = ThemeData(
-      brightness: Brightness.dark,
-      colorScheme: ColorScheme.fromSeed(
-        seedColor: accent,
-        brightness: Brightness.dark,
-      ),
-      useMaterial3: true,
-    );
-
     return MaterialApp(
       debugShowCheckedModeBanner: false,
       title: 'ARIA AI',
       themeMode: themeMode,
-      theme: lightTheme,
-      darkTheme: darkTheme,
+      theme: ThemeData(
+        brightness: Brightness.light,
+        colorScheme: ColorScheme.fromSeed(
+          seedColor: accent,
+          brightness: Brightness.light,
+        ),
+        useMaterial3: true,
+      ),
+      darkTheme: ThemeData(
+        brightness: Brightness.dark,
+        colorScheme: ColorScheme.fromSeed(
+          seedColor: accent,
+          brightness: Brightness.dark,
+        ),
+        useMaterial3: true,
+      ),
       home: Directionality(
         textDirection: TextDirection.rtl,
         child: AriaHome(
@@ -243,20 +338,27 @@ class _AriaHomeState extends State<AriaHome> {
     loadLocalData();
   }
 
-  // ------------------------------------------------
+  // --------------------------------------------------
   // HELPERS
-  // ------------------------------------------------
+  // --------------------------------------------------
 
   void showMessage(String message) {
     if (!mounted) return;
 
     ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(message)),
+      SnackBar(
+        content: Text(message),
+        behavior: SnackBarBehavior.floating,
+      ),
     );
   }
 
   String createConversationId() {
     return DateTime.now().microsecondsSinceEpoch.toString();
+  }
+
+  String cleanError(Object error) {
+    return error.toString().replaceFirst('Exception: ', '');
   }
 
   void scrollToBottom() {
@@ -271,9 +373,22 @@ class _AriaHomeState extends State<AriaHome> {
     });
   }
 
-  // ------------------------------------------------
+  String getAnswer(Map<String, dynamic> data) {
+    final value = data['response'] ??
+        data['reply'] ??
+        data['content'] ??
+        data['text'];
+
+    if (value is String && value.trim().isNotEmpty) {
+      return value.trim();
+    }
+
+    throw Exception('پاسخ خالی از سرور دریافت شد.');
+  }
+
+  // --------------------------------------------------
   // WEBSITE
-  // ------------------------------------------------
+  // --------------------------------------------------
 
   Future<void> openAriaChat() async {
     Navigator.pop(context);
@@ -294,9 +409,9 @@ class _AriaHomeState extends State<AriaHome> {
     }
   }
 
-  // ------------------------------------------------
+  // --------------------------------------------------
   // ACCOUNT SESSION
-  // ------------------------------------------------
+  // --------------------------------------------------
 
   Future<void> loadLocalData() async {
     try {
@@ -304,31 +419,32 @@ class _AriaHomeState extends State<AriaHome> {
 
       if (token.isNotEmpty) {
         try {
-          final response = await http
-              .post(
-                Uri.parse('$workerUrl/auth/me'),
-                headers: {
-                  'Content-Type': 'application/json',
-                  'Authorization': 'Bearer $token',
-                },
-              )
-              .timeout(const Duration(seconds: 20));
+          final data = await AriaApi.post(
+            '/auth/me',
+            {},
+            token: token,
+            timeout: const Duration(seconds: 25),
+          );
 
-          final data = jsonDecode(response.body);
+          final user = data['user'];
 
-          if (response.statusCode == 200 &&
-              data is Map &&
-              data['success'] == true &&
-              data['user'] is Map) {
-            username = data['user']['username']?.toString() ?? '';
+          if (user is Map) {
+            username = user['username']?.toString() ?? '';
             loggedIn = username.isNotEmpty;
           } else {
             await clearLocalSession();
           }
-        } catch (_) {
-          final prefs = await SharedPreferences.getInstance();
-          username = prefs.getString('aria_username') ?? '';
-          loggedIn = username.isNotEmpty;
+        } catch (e) {
+          final error = cleanError(e);
+
+          // اگر اینترنت قطع باشد، نشست محلی را پاک نمی‌کنیم.
+          if (error.contains('نشست حساب معتبر نیست')) {
+            await clearLocalSession();
+          } else {
+            final prefs = await SharedPreferences.getInstance();
+            username = prefs.getString('aria_username') ?? '';
+            loggedIn = username.isNotEmpty;
+          }
         }
       }
 
@@ -405,6 +521,7 @@ class _AriaHomeState extends State<AriaHome> {
     required String newToken,
     required String newUsername,
   }) async {
+    // گفتگوهای مهمان را قبل از تغییر کلید ذخیره می‌کنیم.
     await saveLocalData();
 
     token = newToken;
@@ -434,16 +551,12 @@ class _AriaHomeState extends State<AriaHome> {
 
     try {
       if (oldToken.isNotEmpty) {
-        await http
-            .post(
-              Uri.parse('$workerUrl/auth/logout'),
-              headers: {
-                'Content-Type': 'application/json',
-                'Authorization': 'Bearer $oldToken',
-              },
-              body: jsonEncode({}),
-            )
-            .timeout(const Duration(seconds: 15));
+        await AriaApi.post(
+          '/auth/logout',
+          {},
+          token: oldToken,
+          timeout: const Duration(seconds: 15),
+        );
       }
     } catch (_) {}
 
@@ -458,9 +571,9 @@ class _AriaHomeState extends State<AriaHome> {
     if (mounted) setState(() {});
   }
 
-  // ------------------------------------------------
+  // --------------------------------------------------
   // CONVERSATIONS
-  // ------------------------------------------------
+  // --------------------------------------------------
 
   void createInitialConversation() {
     final conversation = ChatConversation(
@@ -491,6 +604,7 @@ class _AriaHomeState extends State<AriaHome> {
   void openConversation(ChatConversation conversation) {
     setState(() => current = conversation);
     Navigator.pop(context);
+    scrollToBottom();
   }
 
   Future<void> deleteConversation(ChatConversation conversation) async {
@@ -555,9 +669,9 @@ class _AriaHomeState extends State<AriaHome> {
     }
   }
 
-  // ------------------------------------------------
-  // ATTACHMENT PICKER
-  // ------------------------------------------------
+  // --------------------------------------------------
+  // ATTACHMENTS
+  // --------------------------------------------------
 
   void showAttachmentMenu() {
     if (loading) return;
@@ -591,7 +705,7 @@ class _AriaHomeState extends State<AriaHome> {
               ListTile(
                 leading: const Icon(Icons.insert_drive_file_outlined),
                 title: const Text('انتخاب فایل متنی'),
-                subtitle: const Text('TXT، MD، CSV، JSON، HTML و کد'),
+                subtitle: const Text('TXT، MD، CSV، JSON و کد'),
                 onTap: () {
                   Navigator.pop(sheetContext);
                   pickTextFile();
@@ -631,6 +745,8 @@ class _AriaHomeState extends State<AriaHome> {
         mime = 'image/webp';
       }
 
+      if (!mounted) return;
+
       setState(() {
         attachmentBytes = bytes;
         attachmentName = image.name;
@@ -638,7 +754,7 @@ class _AriaHomeState extends State<AriaHome> {
         attachmentIsImage = true;
       });
     } catch (e) {
-      showMessage('انتخاب عکس ناموفق بود: $e');
+      showMessage('انتخاب عکس ناموفق بود: ${cleanError(e)}');
     }
   }
 
@@ -678,6 +794,8 @@ class _AriaHomeState extends State<AriaHome> {
         return;
       }
 
+      if (!mounted) return;
+
       setState(() {
         attachmentBytes = bytes;
         attachmentName = file.name;
@@ -685,7 +803,7 @@ class _AriaHomeState extends State<AriaHome> {
         attachmentIsImage = false;
       });
     } catch (e) {
-      showMessage('انتخاب فایل ناموفق بود: $e');
+      showMessage('انتخاب فایل ناموفق بود: ${cleanError(e)}');
     }
   }
 
@@ -698,9 +816,9 @@ class _AriaHomeState extends State<AriaHome> {
     });
   }
 
-  // ------------------------------------------------
+  // --------------------------------------------------
   // MICROPHONE - TEXT DICTATION
-  // ------------------------------------------------
+  // --------------------------------------------------
 
   Future<void> toggleMicrophone() async {
     if (loading) return;
@@ -716,7 +834,10 @@ class _AriaHomeState extends State<AriaHome> {
         speechAvailable = await speech.initialize(
           onStatus: (status) {
             if (!mounted) return;
-            setState(() => isListening = status == 'listening');
+
+            setState(() {
+              isListening = status == 'listening';
+            });
           },
           onError: (error) {
             if (!mounted) return;
@@ -765,77 +886,36 @@ class _AriaHomeState extends State<AriaHome> {
             text: newText,
             selection: TextSelection.collapsed(offset: newText.length),
           );
-
-          setState(() {});
         },
       );
 
       if (mounted) setState(() => isListening = true);
     } catch (e) {
       if (!mounted) return;
+
       setState(() => isListening = false);
-      showMessage('شروع میکروفن ناموفق بود: $e');
+      showMessage('شروع میکروفن ناموفق بود: ${cleanError(e)}');
     }
   }
 
-  // ------------------------------------------------
-  // API HELPERS
-  // ------------------------------------------------
-
-  Map<String, String> get apiHeaders {
-    final headers = <String, String>{
-      'Content-Type': 'application/json',
-    };
-
-    if (loggedIn && token.isNotEmpty) {
-      headers['Authorization'] = 'Bearer $token';
-    }
-
-    return headers;
-  }
+  // --------------------------------------------------
+  // API REQUESTS
+  // --------------------------------------------------
 
   Future<Map<String, dynamic>> postJson(
     String path,
     Map<String, dynamic> body,
-  ) async {
-    final response = await http
-        .post(
-          Uri.parse('$workerUrl$path'),
-          headers: apiHeaders,
-          body: jsonEncode(body),
-        )
-        .timeout(const Duration(seconds: 120));
-
-    dynamic decoded;
-
-    try {
-      decoded = jsonDecode(response.body);
-    } catch (_) {
-      throw Exception('پاسخ نامعتبر از سرور دریافت شد.');
-    }
-
-    if (decoded is! Map) {
-      throw Exception('پاسخ نامعتبر از سرور دریافت شد.');
-    }
-
-    final data = Map<String, dynamic>.from(decoded);
-
-    if (response.statusCode == 401) {
-      throw Exception('نشست حساب معتبر نیست. دوباره وارد شو.');
-    }
-
-    if (response.statusCode != 200 || data['success'] == false) {
-      throw Exception(
-        data['error']?.toString() ?? 'خطا در ارتباط با سرور',
-      );
-    }
-
-    return data;
+  ) {
+    return AriaApi.post(
+      path,
+      body,
+      token: loggedIn ? token : '',
+    );
   }
 
-  // ------------------------------------------------
-  // VOICE CALL - SEND MESSAGE TO ARIA
-  // ------------------------------------------------
+  // --------------------------------------------------
+  // VOICE MESSAGE
+  // --------------------------------------------------
 
   Future<String> sendVoiceMessage(String question) async {
     if (loading || current == null) {
@@ -885,16 +965,7 @@ class _AriaHomeState extends State<AriaHome> {
         },
       );
 
-      final answer = (
-        data['response'] ??
-        data['reply'] ??
-        data['content'] ??
-        ''
-      ).toString().trim();
-
-      if (answer.isEmpty) {
-        throw Exception('پاسخ خالی از سرور دریافت شد.');
-      }
+      final answer = getAnswer(data);
 
       final serverId = data['conversation_id']?.toString() ?? '';
 
@@ -919,11 +990,12 @@ class _AriaHomeState extends State<AriaHome> {
         setState(() {
           conversation.messages.add(
             ChatMessage(
-              text: 'خطا: ${e.toString().replaceFirst('Exception: ', '')}',
+              text: 'خطا: ${cleanError(e)}',
               isUser: false,
             ),
           );
         });
+
         await saveLocalData();
       }
 
@@ -935,9 +1007,9 @@ class _AriaHomeState extends State<AriaHome> {
     }
   }
 
-  // ------------------------------------------------
+  // --------------------------------------------------
   // SEND TEXT / IMAGE / FILE
-  // ------------------------------------------------
+  // --------------------------------------------------
 
   Future<void> sendMessage() async {
     final question = controller.text.trim();
@@ -1051,21 +1123,12 @@ class _AriaHomeState extends State<AriaHome> {
             'messages': messages,
             'mode': eduMode ? 'edu' : 'chat',
             'conversation_id': conversation.id,
-            'timezone': DateTime.now().timeZoneName == 'UTC'
-                ? 'UTC'
-                : 'Asia/Tehran',
+            'timezone': 'Asia/Tehran',
           },
         );
       }
 
-      final answer = data['response'] ??
-          data['reply'] ??
-          data['content'] ??
-          '';
-
-      if (answer.toString().trim().isEmpty) {
-        throw Exception('پاسخ خالی از سرور دریافت شد.');
-      }
+      final answer = getAnswer(data);
 
       final serverConversationId =
           data['conversation_id']?.toString() ?? '';
@@ -1079,7 +1142,7 @@ class _AriaHomeState extends State<AriaHome> {
       setState(() {
         conversation.messages.add(
           ChatMessage(
-            text: answer.toString(),
+            text: answer,
             isUser: false,
           ),
         );
@@ -1087,12 +1150,10 @@ class _AriaHomeState extends State<AriaHome> {
     } catch (e) {
       if (!mounted) return;
 
-      final errorText = e.toString().replaceFirst('Exception: ', '');
-
       setState(() {
         conversation.messages.add(
           ChatMessage(
-            text: 'خطا: $errorText',
+            text: 'خطا: ${cleanError(e)}',
             isUser: false,
           ),
         );
@@ -1106,9 +1167,9 @@ class _AriaHomeState extends State<AriaHome> {
     }
   }
 
-  // ------------------------------------------------
+  // --------------------------------------------------
   // APPEARANCE
-  // ------------------------------------------------
+  // --------------------------------------------------
 
   void showAppearance() {
     showModalBottomSheet(
@@ -1165,8 +1226,8 @@ class _AriaHomeState extends State<AriaHome> {
                   children: [
                     ChoiceChip(
                       label: const Text('☀️ روز'),
-                      selected: Theme.of(context).brightness ==
-                          Brightness.light,
+                      selected:
+                          Theme.of(context).brightness == Brightness.light,
                       onSelected: (_) {
                         widget.onThemeChanged(ThemeMode.light);
                         updateSheet(() {});
@@ -1174,8 +1235,8 @@ class _AriaHomeState extends State<AriaHome> {
                     ),
                     ChoiceChip(
                       label: const Text('🌙 شب'),
-                      selected: Theme.of(context).brightness ==
-                          Brightness.dark,
+                      selected:
+                          Theme.of(context).brightness == Brightness.dark,
                       onSelected: (_) {
                         widget.onThemeChanged(ThemeMode.dark);
                         updateSheet(() {});
@@ -1226,9 +1287,9 @@ class _AriaHomeState extends State<AriaHome> {
     );
   }
 
-  // ------------------------------------------------
+  // --------------------------------------------------
   // ACCOUNT
-  // ------------------------------------------------
+  // --------------------------------------------------
 
   void showAccount() {
     final userController = TextEditingController();
@@ -1324,39 +1385,18 @@ class _AriaHomeState extends State<AriaHome> {
                         update(() => busy = true);
 
                         try {
-                          final response = await http
-                              .post(
-                                Uri.parse(
-                                  '$workerUrl/auth/'
-                                  '${register ? 'register' : 'login'}',
-                                ),
-                                headers: {
-                                  'Content-Type': 'application/json',
-                                },
-                                body: jsonEncode({
-                                  'username': u,
-                                  'password': p,
-                                }),
-                              )
-                              .timeout(const Duration(seconds: 30));
+                          final data = await AriaApi.post(
+                            '/auth/${register ? 'register' : 'login'}',
+                            {
+                              'username': u,
+                              'password': p,
+                            },
+                            timeout: const Duration(seconds: 35),
+                          );
 
-                          final decoded = jsonDecode(response.body);
+                          final newToken =
+                              data['token']?.toString() ?? '';
 
-                          if (decoded is! Map) {
-                            throw Exception('پاسخ نامعتبر سرور');
-                          }
-
-                          final data = Map<String, dynamic>.from(decoded);
-
-                          if (response.statusCode != 200 ||
-                              data['success'] != true) {
-                            throw Exception(
-                              data['error']?.toString() ??
-                                  'ورود یا ثبت‌نام ناموفق بود.',
-                            );
-                          }
-
-                          final newToken = data['token']?.toString() ?? '';
                           final userData = data['user'];
 
                           final actualUsername = userData is Map
@@ -1386,9 +1426,7 @@ class _AriaHomeState extends State<AriaHome> {
                             ScaffoldMessenger.of(dialogContext)
                                 .showSnackBar(
                               SnackBar(
-                                content: Text(
-                                  'خطا: ${e.toString().replaceFirst('Exception: ', '')}',
-                                ),
+                                content: Text('خطا: ${cleanError(e)}'),
                               ),
                             );
                           }
@@ -1415,9 +1453,9 @@ class _AriaHomeState extends State<AriaHome> {
     });
   }
 
-  // ------------------------------------------------
+  // --------------------------------------------------
   // HISTORY
-  // ------------------------------------------------
+  // --------------------------------------------------
 
   void showHistory() {
     showModalBottomSheet(
@@ -1503,9 +1541,9 @@ class _AriaHomeState extends State<AriaHome> {
     );
   }
 
-  // ------------------------------------------------
+  // --------------------------------------------------
   // MESSAGE BUBBLE
-  // ------------------------------------------------
+  // --------------------------------------------------
 
   Widget buildMessage(ChatMessage message) {
     final isUser = message.isUser;
@@ -1560,9 +1598,9 @@ class _AriaHomeState extends State<AriaHome> {
     );
   }
 
-  // ------------------------------------------------
+  // --------------------------------------------------
   // DISPOSE
-  // ------------------------------------------------
+  // --------------------------------------------------
 
   @override
   void dispose() {
@@ -1572,9 +1610,9 @@ class _AriaHomeState extends State<AriaHome> {
     super.dispose();
   }
 
-  // ------------------------------------------------
+  // --------------------------------------------------
   // MAIN UI
-  // ------------------------------------------------
+  // --------------------------------------------------
 
   @override
   Widget build(BuildContext context) {
@@ -1801,8 +1839,6 @@ class _AriaHomeState extends State<AriaHome> {
                     },
                   ),
           ),
-
-          // ATTACHMENT PREVIEW
           if (attachmentBytes != null)
             Container(
               width: double.infinity,
@@ -1844,8 +1880,6 @@ class _AriaHomeState extends State<AriaHome> {
                 ],
               ),
             ),
-
-          // INPUT BAR
           SafeArea(
             top: false,
             child: Padding(
@@ -1913,7 +1947,7 @@ class _AriaHomeState extends State<AriaHome> {
 }
 
 // --------------------------------------------------
-// ARIA AI VOICE CALL PAGE
+// ARIA AI VOICE CALL
 // --------------------------------------------------
 
 class VoiceCallPage extends StatefulWidget {
@@ -1942,6 +1976,7 @@ class _VoiceCallPageState extends State<VoiceCallPage> {
   bool busy = false;
   bool muted = false;
   bool ended = false;
+  bool ttsReady = false;
 
   String status = 'برای شروع صحبت، میکروفن را لمس کن';
   String recognizedText = '';
@@ -1961,10 +1996,20 @@ class _VoiceCallPageState extends State<VoiceCallPage> {
       await tts.setSpeechRate(0.48);
       await tts.setPitch(1.0);
       await tts.awaitSpeakCompletion(true);
-    } catch (_) {
+
+      ttsReady = true;
+
       if (mounted) {
         setState(() {
-          status = 'صدای فارسی در گوشی ممکن است در دسترس نباشد.';
+          status = 'آماده دریافت صدای شما';
+        });
+      }
+    } catch (_) {
+      ttsReady = false;
+
+      if (mounted) {
+        setState(() {
+          status = 'صدای فارسی گوشی ممکن است نصب نباشد.';
         });
       }
     }
@@ -1995,14 +2040,14 @@ class _VoiceCallPageState extends State<VoiceCallPage> {
       if (!initialized) {
         available = await speech.initialize(
           onStatus: (value) {
-            if (!mounted) return;
+            if (!mounted || ended) return;
 
             setState(() {
               listening = value == 'listening';
             });
           },
           onError: (error) {
-            if (!mounted) return;
+            if (!mounted || ended) return;
 
             setState(() {
               listening = false;
@@ -2072,23 +2117,37 @@ class _VoiceCallPageState extends State<VoiceCallPage> {
   Future<void> handleFinalSpeech(String words) async {
     if (busy || ended || words.trim().isEmpty) return;
 
+    // قبل از توقف میکروفن، وضعیت busy را فعال می‌کنیم
+    // تا یک نتیجه نهایی دوبار ارسال نشود.
+    setState(() {
+      busy = true;
+      listening = false;
+      status = 'در حال ارسال پیام...';
+    });
+
     await speech.stop();
 
     if (!mounted || ended) return;
 
-    setState(() {
-      listening = false;
-    });
-
-    await sendToAria(words);
+    await sendToAria(words, alreadyBusy: true);
   }
 
-  Future<void> sendToAria(String text) async {
-    if (busy || ended || text.trim().isEmpty) return;
+  Future<void> sendToAria(
+    String text, {
+    bool alreadyBusy = false,
+  }) async {
+    if ((!alreadyBusy && busy) || ended || text.trim().isEmpty) {
+      return;
+    }
+
+    if (!alreadyBusy) {
+      setState(() {
+        busy = true;
+        listening = false;
+      });
+    }
 
     setState(() {
-      busy = true;
-      listening = false;
       status = 'ARIA AI در حال پاسخ‌گویی است...';
     });
 
@@ -2097,11 +2156,19 @@ class _VoiceCallPageState extends State<VoiceCallPage> {
 
       if (!mounted || ended) return;
 
+      if (!ttsReady) {
+        throw Exception('صدای فارسی گوشی آماده نیست.');
+      }
+
       setState(() {
         status = 'ARIA AI در حال صحبت است...';
       });
 
-      await tts.speak(answer);
+      final result = await tts.speak(answer);
+
+      if (result == 0) {
+        throw Exception('پخش پاسخ صوتی ناموفق بود.');
+      }
 
       if (!mounted || ended) return;
 
@@ -2111,17 +2178,17 @@ class _VoiceCallPageState extends State<VoiceCallPage> {
     } catch (e) {
       if (mounted && !ended) {
         setState(() {
-          status = 'ارتباط با ARIA AI ناموفق بود.';
+          status = 'خطا: ${e.toString().replaceFirst('Exception: ', '')}';
         });
       }
     } finally {
-      if (mounted) {
+      if (mounted && !ended) {
         setState(() => busy = false);
       }
     }
 
     if (!ended && !muted && mounted) {
-      await Future.delayed(const Duration(milliseconds: 500));
+      await Future.delayed(const Duration(milliseconds: 700));
 
       if (!ended && !muted && mounted) {
         await startListening();
@@ -2130,7 +2197,7 @@ class _VoiceCallPageState extends State<VoiceCallPage> {
   }
 
   Future<void> toggleMute() async {
-    if (ended) return;
+    if (ended || busy) return;
 
     final newMuted = !muted;
 
@@ -2201,7 +2268,6 @@ class _VoiceCallPageState extends State<VoiceCallPage> {
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
                 const Spacer(),
-
                 CircleAvatar(
                   radius: 65,
                   backgroundColor: widget.accent,
@@ -2211,9 +2277,7 @@ class _VoiceCallPageState extends State<VoiceCallPage> {
                     color: Colors.white,
                   ),
                 ),
-
                 const SizedBox(height: 25),
-
                 const Text(
                   'ARIA AI',
                   style: TextStyle(
@@ -2222,16 +2286,12 @@ class _VoiceCallPageState extends State<VoiceCallPage> {
                     fontWeight: FontWeight.bold,
                   ),
                 ),
-
                 const SizedBox(height: 8),
-
                 Text(
                   widget.username,
                   style: const TextStyle(color: Colors.white70),
                 ),
-
                 const SizedBox(height: 35),
-
                 AnimatedContainer(
                   duration: const Duration(milliseconds: 300),
                   width: listening ? 105 : 85,
@@ -2252,9 +2312,7 @@ class _VoiceCallPageState extends State<VoiceCallPage> {
                     color: listening ? Colors.red : widget.accent,
                   ),
                 ),
-
                 const SizedBox(height: 24),
-
                 Text(
                   status,
                   textAlign: TextAlign.center,
@@ -2263,7 +2321,6 @@ class _VoiceCallPageState extends State<VoiceCallPage> {
                     fontSize: 16,
                   ),
                 ),
-
                 if (recognizedText.isNotEmpty) ...[
                   const SizedBox(height: 20),
                   Container(
@@ -2283,16 +2340,12 @@ class _VoiceCallPageState extends State<VoiceCallPage> {
                     ),
                   ),
                 ],
-
                 const SizedBox(height: 30),
-
                 const Text(
                   'انتخاب صدای پاسخ',
                   style: TextStyle(color: Colors.white70),
                 ),
-
                 const SizedBox(height: 12),
-
                 Wrap(
                   alignment: WrapAlignment.center,
                   spacing: 8,
@@ -2300,29 +2353,24 @@ class _VoiceCallPageState extends State<VoiceCallPage> {
                     ChoiceChip(
                       label: const Text('خودکار'),
                       selected: selectedGender == 'default',
-                      onSelected: busy
-                          ? null
-                          : (_) => setGender('default'),
+                      onSelected:
+                          busy ? null : (_) => setGender('default'),
                     ),
                     ChoiceChip(
                       label: const Text('زن'),
                       selected: selectedGender == 'female',
-                      onSelected: busy
-                          ? null
-                          : (_) => setGender('female'),
+                      onSelected:
+                          busy ? null : (_) => setGender('female'),
                     ),
                     ChoiceChip(
                       label: const Text('مرد'),
                       selected: selectedGender == 'male',
-                      onSelected: busy
-                          ? null
-                          : (_) => setGender('male'),
+                      onSelected:
+                          busy ? null : (_) => setGender('male'),
                     ),
                   ],
                 ),
-
                 const Spacer(),
-
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                   children: [
@@ -2348,7 +2396,6 @@ class _VoiceCallPageState extends State<VoiceCallPage> {
                         ),
                       ],
                     ),
-
                     Column(
                       children: [
                         IconButton.filled(
@@ -2372,7 +2419,6 @@ class _VoiceCallPageState extends State<VoiceCallPage> {
                         ),
                       ],
                     ),
-
                     Column(
                       children: [
                         IconButton.filled(
@@ -2395,7 +2441,6 @@ class _VoiceCallPageState extends State<VoiceCallPage> {
                     ),
                   ],
                 ),
-
                 const SizedBox(height: 25),
               ],
             ),
