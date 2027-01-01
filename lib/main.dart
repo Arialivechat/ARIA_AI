@@ -385,25 +385,37 @@ class _AriaHomeState extends State<AriaHome> {
     throw Exception('پاسخ خالی از سرور دریافت شد.');
   }
 
+  // فقط پیام‌های معتبر کاربر و پاسخ‌های واقعی دستیار
+  // پیام‌های خطا به Worker ارسال نمی‌شوند.
   List<Map<String, dynamic>> buildApiMessages(
     ChatConversation conversation,
   ) {
-    final validMessages = conversation.messages
-        .where((m) => m.text.trim().isNotEmpty)
-        .toList();
+    final validMessages = conversation.messages.where((m) {
+      final text = m.text.trim();
+
+      if (text.isEmpty) return false;
+
+      // پیام‌های خطای محلی نباید وارد تاریخچه سرور شوند.
+      if (!m.isUser && text.startsWith('خطا:')) {
+        return false;
+      }
+
+      return true;
+    }).toList();
 
     final lastMessages = validMessages.length > 20
         ? validMessages.sublist(validMessages.length - 20)
         : validMessages;
 
     return lastMessages.map((m) {
-      final content = m.text.length > 8000
-          ? m.text.substring(0, 8000)
-          : m.text;
+      final content = m.text.trim();
+      final safeContent = content.length > 8000
+          ? content.substring(0, 8000)
+          : content;
 
-      return {
+      return <String, dynamic>{
         'role': m.isUser ? 'user' : 'assistant',
-        'content': content,
+        'content': safeContent,
       };
     }).toList();
   }
@@ -916,7 +928,9 @@ class _AriaHomeState extends State<AriaHome> {
       setState(() => isListening = false);
       showMessage('شروع میکروفن ناموفق بود: ${cleanError(e)}');
     }
-  }  // --------------------------------------------------
+  }
+
+  // --------------------------------------------------
   // API REQUESTS
   // --------------------------------------------------
 
@@ -1957,6 +1971,7 @@ class _AriaHomeState extends State<AriaHome> {
 // --------------------------------------------------
 // ARIA AI VOICE CALL
 // --------------------------------------------------
+
 class VoiceCallPage extends StatefulWidget {
   final Color accent;
   final String username;
@@ -2171,6 +2186,7 @@ class _VoiceCallPageState extends State<VoiceCallPage> {
 
       final result = await tts.speak(answer);
 
+      // در افزونه Flutter TTS، مقدار صفر نشانه خطاست.
       if (result == 0) {
         throw Exception('پخش پاسخ صوتی ناموفق بود.');
       }
