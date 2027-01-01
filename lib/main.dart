@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter_markdown/flutter_markdown.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:flutter_tts/flutter_tts.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:speech_to_text/speech_to_text.dart' as stt;
@@ -698,7 +699,7 @@ class _AriaHomeState extends State<AriaHome> {
   }
 
   // ------------------------------------------------
-  // MICROPHONE
+  // MICROPHONE - TEXT DICTATION
   // ------------------------------------------------
 
   Future<void> toggleMicrophone() async {
@@ -830,6 +831,108 @@ class _AriaHomeState extends State<AriaHome> {
     }
 
     return data;
+  }
+
+  // ------------------------------------------------
+  // VOICE CALL - SEND MESSAGE TO ARIA
+  // ------------------------------------------------
+
+  Future<String> sendVoiceMessage(String question) async {
+    if (loading || current == null) {
+      throw Exception('لطفاً کمی صبر کن.');
+    }
+
+    final conversation = current!;
+    final text = question.trim();
+
+    if (text.isEmpty) {
+      throw Exception('صدایی دریافت نشد.');
+    }
+
+    setState(() {
+      conversation.messages.add(
+        ChatMessage(text: text, isUser: true),
+      );
+
+      if (conversation.title == 'گفتگوی جدید') {
+        conversation.title = text.length > 35
+            ? '${text.substring(0, 35)}...'
+            : text;
+      }
+
+      loading = true;
+    });
+
+    await saveLocalData();
+    scrollToBottom();
+
+    try {
+      final messages = conversation.messages
+          .map((m) => {
+                'role': m.isUser ? 'user' : 'assistant',
+                'content': m.text,
+              })
+          .toList();
+
+      final data = await postJson(
+        eduMode ? '/edu' : '/chat',
+        {
+          'message': text,
+          'messages': messages,
+          'mode': eduMode ? 'edu' : 'chat',
+          'conversation_id': conversation.id,
+          'timezone': 'Asia/Tehran',
+        },
+      );
+
+      final answer = (
+        data['response'] ??
+        data['reply'] ??
+        data['content'] ??
+        ''
+      ).toString().trim();
+
+      if (answer.isEmpty) {
+        throw Exception('پاسخ خالی از سرور دریافت شد.');
+      }
+
+      final serverId = data['conversation_id']?.toString() ?? '';
+
+      if (serverId.isNotEmpty) {
+        conversation.id = serverId;
+      }
+
+      if (mounted) {
+        setState(() {
+          conversation.messages.add(
+            ChatMessage(text: answer, isUser: false),
+          );
+        });
+      }
+
+      await saveLocalData();
+      scrollToBottom();
+
+      return answer;
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          conversation.messages.add(
+            ChatMessage(
+              text: 'خطا: ${e.toString().replaceFirst('Exception: ', '')}',
+              isUser: false,
+            ),
+          );
+        });
+        await saveLocalData();
+      }
+
+      rethrow;
+    } finally {
+      if (mounted) {
+        setState(() => loading = false);
+      }
+    }
   }
 
   // ------------------------------------------------
@@ -1605,6 +1708,24 @@ class _AriaHomeState extends State<AriaHome> {
         ),
         actions: [
           IconButton(
+            tooltip: 'تماس صوتی با ARIA AI',
+            icon: const Icon(Icons.call_rounded),
+            onPressed: loading
+                ? null
+                : () {
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => VoiceCallPage(
+                          accent: widget.accent,
+                          username: loggedIn ? username : 'مهمان',
+                          onSendVoiceMessage: sendVoiceMessage,
+                        ),
+                      ),
+                    );
+                  },
+          ),
+          IconButton(
             tooltip: 'گفتگوی جدید',
             icon: const Icon(Icons.add),
             onPressed: newConversation,
@@ -1786,6 +1907,500 @@ class _AriaHomeState extends State<AriaHome> {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+// --------------------------------------------------
+// ARIA AI VOICE CALL PAGE
+// --------------------------------------------------
+
+class VoiceCallPage extends StatefulWidget {
+  final Color accent;
+  final String username;
+  final Future<String> Function(String) onSendVoiceMessage;
+
+  const VoiceCallPage({
+    super.key,
+    required this.accent,
+    required this.username,
+    required this.onSendVoiceMessage,
+  });
+
+  @override
+  State<VoiceCallPage> createState() => _VoiceCallPageState();
+}
+
+class _VoiceCallPageState extends State<VoiceCallPage> {
+  final stt.SpeechToText speech = stt.SpeechToText();
+  final FlutterTts tts = FlutterTts();
+
+  bool initialized = false;
+  bool available = false;
+  bool listening = false;
+  bool busy = false;
+  bool muted = false;
+  bool ended = false;
+
+  String status = 'برای شروع صحبت، میکروفن را لمس کن';
+  String recognizedText = '';
+  String selectedGender = 'default';
+
+  double pitch = 1.0;
+
+  @override
+  void initState() {
+    super.initState();
+    initializeTts();
+  }
+
+  Future<void> initializeTts() async {
+    try {
+      await tts.setLanguage('fa-IR');
+      await tts.setSpeechRate(0.48);
+      await tts.setPitch(1.0);
+      await tts.awaitSpeakCompletion(true);
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          status = 'صدای فارسی در گوشی ممکن است در دسترس نباشد.';
+        });
+      }
+    }
+  }
+
+  Future<void> setGender(String gender) async {
+    selectedGender = gender;
+
+    if (gender == 'female') {
+      pitch = 1.15;
+    } else if (gender == 'male') {
+      pitch = 0.90;
+    } else {
+      pitch = 1.0;
+    }
+
+    try {
+      await tts.setPitch(pitch);
+    } catch (_) {}
+
+    if (mounted) setState(() {});
+  }
+
+  Future<void> startListening() async {
+    if (ended || busy || muted || listening) return;
+
+    try {
+      if (!initialized) {
+        available = await speech.initialize(
+          onStatus: (value) {
+            if (!mounted) return;
+
+            setState(() {
+              listening = value == 'listening';
+            });
+          },
+          onError: (error) {
+            if (!mounted) return;
+
+            setState(() {
+              listening = false;
+              status = 'خطای میکروفن: ${error.errorMsg}';
+            });
+          },
+        );
+
+        initialized = true;
+      }
+
+      if (!available) {
+        if (mounted) {
+          setState(() {
+            status = 'تشخیص گفتار در گوشی در دسترس نیست.';
+          });
+        }
+        return;
+      }
+
+      final locales = await speech.locales();
+
+      final persian = locales.where(
+        (e) => e.localeId.toLowerCase().startsWith('fa'),
+      );
+
+      final locale = persian.isNotEmpty
+          ? persian.first.localeId
+          : null;
+
+      if (!mounted || ended) return;
+
+      setState(() {
+        recognizedText = '';
+        status = 'گوش می‌دهم...';
+        listening = true;
+      });
+
+      await speech.listen(
+        localeId: locale,
+        listenFor: const Duration(seconds: 60),
+        pauseFor: const Duration(seconds: 4),
+        onResult: (result) {
+          if (!mounted || ended) return;
+
+          final words = result.recognizedWords.trim();
+
+          setState(() {
+            recognizedText = words;
+          });
+
+          if (result.finalResult && words.isNotEmpty) {
+            handleFinalSpeech(words);
+          }
+        },
+      );
+    } catch (e) {
+      if (!mounted) return;
+
+      setState(() {
+        listening = false;
+        status = 'شروع میکروفن ناموفق بود: $e';
+      });
+    }
+  }
+
+  Future<void> handleFinalSpeech(String words) async {
+    if (busy || ended || words.trim().isEmpty) return;
+
+    await speech.stop();
+
+    if (!mounted || ended) return;
+
+    setState(() {
+      listening = false;
+    });
+
+    await sendToAria(words);
+  }
+
+  Future<void> sendToAria(String text) async {
+    if (busy || ended || text.trim().isEmpty) return;
+
+    setState(() {
+      busy = true;
+      listening = false;
+      status = 'ARIA AI در حال پاسخ‌گویی است...';
+    });
+
+    try {
+      final answer = await widget.onSendVoiceMessage(text);
+
+      if (!mounted || ended) return;
+
+      setState(() {
+        status = 'ARIA AI در حال صحبت است...';
+      });
+
+      await tts.speak(answer);
+
+      if (!mounted || ended) return;
+
+      setState(() {
+        status = 'پاسخ تمام شد. دوباره صحبت کن.';
+      });
+    } catch (e) {
+      if (mounted && !ended) {
+        setState(() {
+          status = 'ارتباط با ARIA AI ناموفق بود.';
+        });
+      }
+    } finally {
+      if (mounted) {
+        setState(() => busy = false);
+      }
+    }
+
+    if (!ended && !muted && mounted) {
+      await Future.delayed(const Duration(milliseconds: 500));
+
+      if (!ended && !muted && mounted) {
+        await startListening();
+      }
+    }
+  }
+
+  Future<void> toggleMute() async {
+    if (ended) return;
+
+    final newMuted = !muted;
+
+    setState(() {
+      muted = newMuted;
+    });
+
+    if (newMuted) {
+      await speech.stop();
+      await tts.stop();
+
+      if (mounted) {
+        setState(() {
+          listening = false;
+          status = 'میکروفن بی‌صدا شده است.';
+        });
+      }
+    } else {
+      setState(() {
+        status = 'میکروفن فعال شد.';
+      });
+
+      await startListening();
+    }
+  }
+
+  Future<void> endCall() async {
+    if (ended) return;
+
+    setState(() {
+      ended = true;
+      listening = false;
+      status = 'تماس پایان یافت';
+    });
+
+    await speech.stop();
+    await tts.stop();
+
+    if (mounted) {
+      Navigator.pop(context);
+    }
+  }
+
+  @override
+  void dispose() {
+    ended = true;
+    speech.cancel();
+    tts.stop();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Directionality(
+      textDirection: TextDirection.rtl,
+      child: Scaffold(
+        backgroundColor: const Color(0xFF101827),
+        appBar: AppBar(
+          backgroundColor: const Color(0xFF101827),
+          foregroundColor: Colors.white,
+          title: const Text('تماس صوتی ARIA AI'),
+          centerTitle: true,
+        ),
+        body: SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.all(22),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                const Spacer(),
+
+                CircleAvatar(
+                  radius: 65,
+                  backgroundColor: widget.accent,
+                  child: const Icon(
+                    Icons.auto_awesome,
+                    size: 65,
+                    color: Colors.white,
+                  ),
+                ),
+
+                const SizedBox(height: 25),
+
+                const Text(
+                  'ARIA AI',
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontSize: 27,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+
+                const SizedBox(height: 8),
+
+                Text(
+                  widget.username,
+                  style: const TextStyle(color: Colors.white70),
+                ),
+
+                const SizedBox(height: 35),
+
+                AnimatedContainer(
+                  duration: const Duration(milliseconds: 300),
+                  width: listening ? 105 : 85,
+                  height: listening ? 105 : 85,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: listening
+                        ? Colors.red.withAlpha(45)
+                        : widget.accent.withAlpha(35),
+                  ),
+                  child: Icon(
+                    listening
+                        ? Icons.mic
+                        : busy
+                            ? Icons.graphic_eq
+                            : Icons.mic_none,
+                    size: 43,
+                    color: listening ? Colors.red : widget.accent,
+                  ),
+                ),
+
+                const SizedBox(height: 24),
+
+                Text(
+                  status,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 16,
+                  ),
+                ),
+
+                if (recognizedText.isNotEmpty) ...[
+                  const SizedBox(height: 20),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: Colors.white.withAlpha(15),
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child: Text(
+                      recognizedText,
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        height: 1.6,
+                      ),
+                    ),
+                  ),
+                ],
+
+                const SizedBox(height: 30),
+
+                const Text(
+                  'انتخاب صدای پاسخ',
+                  style: TextStyle(color: Colors.white70),
+                ),
+
+                const SizedBox(height: 12),
+
+                Wrap(
+                  alignment: WrapAlignment.center,
+                  spacing: 8,
+                  children: [
+                    ChoiceChip(
+                      label: const Text('خودکار'),
+                      selected: selectedGender == 'default',
+                      onSelected: busy
+                          ? null
+                          : (_) => setGender('default'),
+                    ),
+                    ChoiceChip(
+                      label: const Text('زن'),
+                      selected: selectedGender == 'female',
+                      onSelected: busy
+                          ? null
+                          : (_) => setGender('female'),
+                    ),
+                    ChoiceChip(
+                      label: const Text('مرد'),
+                      selected: selectedGender == 'male',
+                      onSelected: busy
+                          ? null
+                          : (_) => setGender('male'),
+                    ),
+                  ],
+                ),
+
+                const Spacer(),
+
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                  children: [
+                    Column(
+                      children: [
+                        IconButton.filled(
+                          onPressed: busy ? null : toggleMute,
+                          style: IconButton.styleFrom(
+                            backgroundColor: muted
+                                ? Colors.orange
+                                : Colors.white24,
+                            fixedSize: const Size(58, 58),
+                          ),
+                          icon: Icon(
+                            muted ? Icons.mic_off : Icons.mic,
+                            color: Colors.white,
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        const Text(
+                          'میکروفن',
+                          style: TextStyle(color: Colors.white),
+                        ),
+                      ],
+                    ),
+
+                    Column(
+                      children: [
+                        IconButton.filled(
+                          onPressed: busy || listening || muted
+                              ? null
+                              : startListening,
+                          style: IconButton.styleFrom(
+                            backgroundColor: widget.accent,
+                            fixedSize: const Size(70, 70),
+                          ),
+                          icon: const Icon(
+                            Icons.mic,
+                            size: 32,
+                            color: Colors.white,
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        const Text(
+                          'صحبت کن',
+                          style: TextStyle(color: Colors.white),
+                        ),
+                      ],
+                    ),
+
+                    Column(
+                      children: [
+                        IconButton.filled(
+                          onPressed: endCall,
+                          style: IconButton.styleFrom(
+                            backgroundColor: Colors.red,
+                            fixedSize: const Size(58, 58),
+                          ),
+                          icon: const Icon(
+                            Icons.call_end,
+                            color: Colors.white,
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        const Text(
+                          'پایان تماس',
+                          style: TextStyle(color: Colors.white),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+
+                const SizedBox(height: 25),
+              ],
+            ),
+          ),
+        ),
       ),
     );
   }
